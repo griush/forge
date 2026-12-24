@@ -145,6 +145,8 @@ Format :: enum {
 	RGBA8_Srgb,
 	R8_Unorm,     // one channel, such as the shapes of letters
 	BC1_Srgb,     // compressed, 8 bytes for each block of 4 x 4 pixels. Shaders read it like any other.
+	BC3_Srgb,     // 16 bytes for each block: the same, and a fourth channel that is not a color
+	BC5_Unorm,    // 16 bytes for each block: two channels, more exact than those of colors. For normal maps.
 	RGBA16_Float, // light, which can be brighter than white
 	RGBA32_Float, // the same, also for light that is a million times weaker
 	R32_Float,    // plain numbers instead of colors, for calculating with
@@ -356,11 +358,10 @@ buffer_address :: proc(device: ^Device, buffer: Buffer) -> Address {
 texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture, err: Error) {
 	assert(desc.size.x > 0 && desc.size.y > 0, "texture size must be positive")
 	assert(desc.format != .Unknown, "texture needs a format")
-	assert(desc.format != .BC1_Srgb || .Compressed_Textures in device.features, "compressed textures need the feature .Compressed_Textures")
+	assert(!is_compressed(desc.format) || .Compressed_Textures in device.features, "compressed textures need the feature .Compressed_Textures")
 	assert(desc.mipmaps <= 1 || max(desc.size.x, desc.size.y, desc.depth) >> uint(desc.mipmaps - 1) > 0, "too many mipmaps for this size")
-	assert(desc.depth == 0 || (desc.format != .BC1_Srgb && desc.format != .D32_Float), "this format cannot have a depth")
+	assert(desc.depth == 0 || (!is_compressed(desc.format) && desc.format != .D32_Float), "this format cannot have a depth")
 	if desc.pixels == nil {
-		assert(desc.format != .BC1_Srgb, "cannot draw to a compressed texture")
 		assert(desc.mipmaps <= 1 || desc.format != .D32_Float, "depth textures cannot have mipmaps")
 	} else {
 		assert(desc.format != .D32_Float, "depth textures cannot be created with contents")
@@ -391,8 +392,18 @@ image_bytes :: proc(format: Format, size: [2]int) -> int {
 	case .RGBA16_Float, .RG32_Float:                           return size.x * size.y * 8
 	case .RGBA32_Float:                                        return size.x * size.y * 16
 	case .BC1_Srgb:                                            return (size.x + 3) / 4 * ((size.y + 3) / 4) * 8
+	case .BC3_Srgb, .BC5_Unorm:                                return (size.x + 3) / 4 * ((size.y + 3) / 4) * 16
 	}
 	return 0
+}
+
+// In blocks of 4 x 4 pixels.
+@(require_results)
+is_compressed :: proc(format: Format) -> bool {
+	#partial switch format {
+	case .BC1_Srgb, .BC3_Srgb, .BC5_Unorm: return true
+	}
+	return false
 }
 
 // Of the mipmap that comes after one of this size.
@@ -477,10 +488,12 @@ cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to
 /*
 Fills a texture with pixels from a buffer, such as those that a compute shader made. They are arranged as in `Texture_Desc.pixels`,
 but only the full size: `cmd_make_mipmaps` makes the others. Only for textures without `pixels`. Not while rendering.
+
+With `size`, it only replaces that part of it, from `corner`. In compressed textures, parts must consist of whole blocks of 4 x 4 pixels.
 */
-cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Texture) {
+cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Texture, corner := [2]int{}, size := [2]int{}) {
 	assert(!cmd.is_rendering, "cannot copy between cmd_begin_rendering and cmd_end_rendering")
-	_cmd_copy_to_texture(cmd, from, from_offset, to)
+	_cmd_copy_to_texture(cmd, from, from_offset, to, corner, size)
 }
 
 // Makes the smaller versions of a target, from what was drawn or copied to it. Not while rendering.

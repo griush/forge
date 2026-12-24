@@ -172,6 +172,7 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 	switch {
 	case desc.pixels != nil: usage += {.TRANSFER_DST}
 	case t.is_depth:         usage += {.DEPTH_STENCIL_ATTACHMENT}
+	case is_compressed(desc.format): usage += {.TRANSFER_DST} // cards can't draw to compressed textures
 	case desc.depth > 0:     usage += {.TRANSFER_SRC, .TRANSFER_DST}
 	case t.mipmaps == 1:     usage += {.COLOR_ATTACHMENT, .TRANSFER_DST}
 	case:                    usage += {.COLOR_ATTACHMENT, .TRANSFER_SRC, .TRANSFER_DST} // see _cmd_make_mipmaps
