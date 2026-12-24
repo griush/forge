@@ -383,6 +383,8 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 		pRasterizationState = &vk.PipelineRasterizationStateCreateInfo{
 			sType       = .PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
 			polygonMode = .FILL,
+			cullMode    = {.BACK} if desc.one_sided else {},
+			frontFace   = .COUNTER_CLOCKWISE,
 			lineWidth   = 1,
 		},
 		pMultisampleState   = &vk.PipelineMultisampleStateCreateInfo{

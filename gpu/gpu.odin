@@ -168,6 +168,7 @@ Pipeline_Desc :: struct {
 	depth_write:    bool,       // replace the depth already there
 
 	blend:          Blend,
+	one_sided:      bool,       // skip triangles that we see from behind: their corners go clockwise on the screen
 }
 
 Blend :: enum {
