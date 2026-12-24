@@ -75,12 +75,10 @@ create :: proc(device: ^gpu.Device, color_format, depth_format: gpu.Format, allo
 	s.pieces    = make([dynamic]Piece, allocator)
 
 	desc := gpu.Pipeline_Desc{
-		shader         = #load("debug_draw.spv", []u32), // compiled from debug_draw.slang by build.sh
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {color_format},
-		depth_format   = depth_format,
-		blend          = .Alpha,
+		shader        = #load("debug_draw.spv", []u32), // compiled from debug_draw.slang by build.sh
+		color_formats = {color_format},
+		depth_format  = depth_format,
+		blend         = .Alpha,
 	}
 	// With reversed-Z, greater is nearer.
 	desc.depth_compare = .Greater_Equal

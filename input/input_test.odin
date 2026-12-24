@@ -197,6 +197,23 @@ profiles_can_be_saved_and_loaded :: proc(t: ^testing.T) {
 	}
 }
 
+// A device can be the first in one file, and the second in another.
+@(test)
+profiles_replace_those_of_the_same_device :: proc(t: ^testing.T) {
+	test: Test
+	start(t, &test)
+	defer destroy(test.input)
+	tick(&test)
+	testing.expect_value(t, profile_add(test.input, "[device]\nname = Mine\nid = 1234:0001, 1234:abce\n[bindings]\nRoll = axis_1"), "")
+	testing.expect_value(t, len(test.input.profiles), 2)
+	testing.expect_value(t, test.input.profiles[0].name, "Mine")
+
+	// Also the one that is plugged in.
+	test.devices[2].axes[1] = 1
+	tick(&test)
+	near(t, value(test.input, Test_Action.Roll), 1)
+}
+
 @(test)
 mistakes_in_profiles_are_explained :: proc(t: ^testing.T) {
 	test: Test

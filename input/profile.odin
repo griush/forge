@@ -3,6 +3,7 @@ package input
 import "base:runtime"
 import "core:fmt"
 import "core:reflect"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "forge:platform"
@@ -70,12 +71,12 @@ Binding :: struct {
 }
 
 @(private)
-profile_make :: proc(allocator: runtime.Allocator) -> Profile {
+_profile_make :: proc(allocator: runtime.Allocator) -> Profile {
 	return {parts = make([dynamic]Named_Part, allocator), bindings = make([dynamic]Binding, allocator)}
 }
 
 @(private)
-profile_destroy :: proc(profile: ^Profile) {
+_profile_destroy :: proc(profile: ^Profile) {
 	allocator := profile.bindings.allocator
 	delete(profile.name, allocator)
 	for part in profile.parts { delete(part.name, allocator) }
@@ -83,12 +84,12 @@ profile_destroy :: proc(profile: ^Profile) {
 	delete(profile.bindings)
 }
 
-// Reads a profile. It replaces the one we have for the same device, also if that is plugged in. `error` says what is
-// wrong, for whoever wrote the file, and is in the temporary allocator. "" is fine.
+// Reads a profile. If we already have one for any of its devices, it replaces that one, also if it's plugged in. `error` says
+// what is wrong, for whoever wrote the file, and is in the temporary allocator. "" is fine.
 @(require_results)
 profile_add :: proc(input: ^State, text: string) -> (error: string) {
-	profile := profile_make(input.allocator)
-	defer if error != "" { profile_destroy(&profile) }
+	profile := _profile_make(input.allocator)
+	defer if error != "" { _profile_destroy(&profile) }
 
 	section: string
 	number := 0
@@ -122,9 +123,9 @@ profile_add :: proc(input: ^State, text: string) -> (error: string) {
 	if profile.id_count == 0 { return "it has no id" }
 
 	for &old, i in input.profiles {
-		for id in old.ids[:old.id_count] {
-			if id != profile.ids[0] { continue }
-			profile_destroy(&old)
+		for id in profile.ids[:profile.id_count] {
+			if !slice.contains(old.ids[:old.id_count], id) { continue }
+			_profile_destroy(&old)
 			old = profile
 			profile_changed(input, i)
 			return
@@ -137,7 +138,7 @@ profile_add :: proc(input: ^State, text: string) -> (error: string) {
 // The first id in the text of a profile.
 @(require_results)
 profile_id :: proc(text: string) -> Device_Id {
-	profile := profile_make(context.temp_allocator)
+	profile := _profile_make(context.temp_allocator)
 	text := text
 	for line in strings.split_lines_iterator(&text) {
 		name, _, rest := strings.partition(line, "=")
@@ -153,9 +154,7 @@ profile_id :: proc(text: string) -> Device_Id {
 profile_changed :: proc(input: ^State, profile: int) {
 	for &slot, s in input.slots {
 		if slot.profile != profile { continue }
-		for &action in input.actions {
-			if owner, owned := action.owner.?; owned && owner.slot == s { action.owner = nil }
-		}
+		_let_go(input, s)
 		_reset_references(input, s)
 	}
 }

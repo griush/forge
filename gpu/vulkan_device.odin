@@ -139,10 +139,7 @@ _create_instance :: proc(device: ^Device, desc: Device_Desc) -> Error {
 		return .Backend_Unavailable
 	}
 
-	count: u32
-	_check(vk.EnumerateInstanceExtensionProperties(nil, &count, nil)) or_return
-	available := make([]vk.ExtensionProperties, count, context.temp_allocator)
-	_check(vk.EnumerateInstanceExtensionProperties(nil, &count, raw_data(available))) or_return
+	available := _list(vk.EnumerateInstanceExtensionProperties, vk.ExtensionProperties, cstring(nil)) or_return
 
 	// We don't know yet which kind of window we'll get, so enable whatever there is.
 	extensions := make([dynamic]cstring, context.temp_allocator)
@@ -209,19 +206,14 @@ _create_instance :: proc(device: ^Device, desc: Device_Desc) -> Error {
 _choose_physical :: proc(device: ^Device, required, optional: Features) -> Error {
 	d := &device.backend
 
-	count: u32
-	_check(vk.EnumeratePhysicalDevices(d.instance, &count, nil)) or_return
-	physicals := make([]vk.PhysicalDevice, count, context.temp_allocator)
-	_check(vk.EnumeratePhysicalDevices(d.instance, &count, raw_data(physicals))) or_return
-
 	best_score := 0
 	best_properties: vk.PhysicalDeviceProperties
-	for physical in physicals[:count] {
+	for physical in _list(vk.EnumeratePhysicalDevices, vk.PhysicalDevice, d.instance) or_return {
 		properties: vk.PhysicalDeviceProperties
 		vk.GetPhysicalDeviceProperties(physical, &properties)
 
 		name := cstring(&properties.deviceName[0])
-		queue_family, supported, suitable := _check_physical(physical, properties)
+		queues, supported, suitable := _check_physical(physical, properties)
 		if !suitable {
 			log.infof("Ignoring graphics card without the Vulkan 1.3 features that Forge needs: %s", name)
 			continue
@@ -239,11 +231,12 @@ _choose_physical :: proc(device: ^Device, required, optional: Features) -> Error
 		}
 		score = score * (len(Feature) + 1) + card(optional & supported)
 		if score > best_score {
-			best_score      = score
-			best_properties = properties
-			d.physical      = physical
-			d.queue_family  = queue_family
-			device.features = (required | optional) & supported
+			best_score       = score
+			best_properties  = properties
+			d.physical       = physical
+			d.queue_family   = queues.index
+			d.timestamp_bits = queues.timestamp_bits
+			device.features  = (required | optional) & supported
 		}
 	}
 	if best_score == 0 {
@@ -251,11 +244,6 @@ _choose_physical :: proc(device: ^Device, required, optional: Features) -> Error
 		return .No_Suitable_Device
 	}
 
-	family_count: u32
-	vk.GetPhysicalDeviceQueueFamilyProperties(d.physical, &family_count, nil)
-	families := make([]vk.QueueFamilyProperties, family_count, context.temp_allocator)
-	vk.GetPhysicalDeviceQueueFamilyProperties(d.physical, &family_count, raw_data(families))
-	d.timestamp_bits = uint(families[d.queue_family].timestampValidBits)
 	if d.timestamp_bits > 0 {
 		d.timestamp_period = f64(best_properties.limits.timestampPeriod) * 1e-9
 	}
@@ -265,8 +253,15 @@ _choose_physical :: proc(device: ^Device, required, optional: Features) -> Error
 	return nil
 }
 
+// A queue family is a set of queues which accept the same kinds of work.
 @(private="file")
-_check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDeviceProperties) -> (queue_family: u32, supported: Features, ok: bool) {
+_Queues :: struct {
+	index:          u32,
+	timestamp_bits: uint,
+}
+
+@(private="file")
+_check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDeviceProperties) -> (queues: _Queues, supported: Features, ok: bool) {
 	if properties.apiVersion < vk.API_VERSION_1_3 {
 		return
 	}
@@ -285,22 +280,19 @@ _check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDevi
 	if features.base.features.textureCompressionBC { supported += {.Compressed_Textures} }
 	if features.base.features.samplerAnisotropy    { supported += {.Sharp_Textures} }
 
-	count: u32
-	if vk.EnumerateDeviceExtensionProperties(physical, nil, &count, nil) != .SUCCESS { return }
-	extensions := make([]vk.ExtensionProperties, count, context.temp_allocator)
-	if vk.EnumerateDeviceExtensionProperties(physical, nil, &count, raw_data(extensions)) != .SUCCESS { return }
-	if !_has_extension(extensions, vk.KHR_SWAPCHAIN_EXTENSION_NAME) {
+	extensions, err := _list(vk.EnumerateDeviceExtensionProperties, vk.ExtensionProperties, physical, cstring(nil))
+	if err != nil || !_has_extension(extensions, vk.KHR_SWAPCHAIN_EXTENSION_NAME) {
 		return
 	}
 
-	// A queue family is a set of queues which accept the same kinds of work. The first one that can
-	// draw can also compute and copy, on every desktop driver.
+	// The first family that can draw can also compute and copy, on every desktop driver.
+	count: u32
 	vk.GetPhysicalDeviceQueueFamilyProperties(physical, &count, nil)
 	families := make([]vk.QueueFamilyProperties, count, context.temp_allocator)
 	vk.GetPhysicalDeviceQueueFamilyProperties(physical, &count, raw_data(families))
 	for family, i in families {
 		if .GRAPHICS in family.queueFlags && .COMPUTE in family.queueFlags {
-			return u32(i), supported, true
+			return {u32(i), uint(family.timestampValidBits)}, supported, true
 		}
 	}
 	return
@@ -312,12 +304,13 @@ _create_logical :: proc(device: ^Device) -> Error {
 
 	features: _Features
 	_features_chain(&features)
-	features.base.features.shaderInt64 = true // for doing arithmetic on GPU pointers
+	features.base.features.shaderInt64          = true // for doing arithmetic on GPU pointers
 	features.base.features.textureCompressionBC = .Compressed_Textures in device.features
 	features.base.features.samplerAnisotropy    = .Sharp_Textures in device.features
-	features.v12.bufferDeviceAddress   = true // GPU pointers
-	features.v12.timelineSemaphore     = true // see _Swapchain.timeline
-	features.v12.scalarBlockLayout     = true // structs have the same layout in shaders and in Odin
+
+	features.v12.bufferDeviceAddress = true // GPU pointers
+	features.v12.timelineSemaphore   = true // see _Swapchain.timeline
+	features.v12.scalarBlockLayout   = true // structs have the same layout in shaders and in Odin
 
 	// For the array of textures, see vulkan_bindless.odin.
 	features.v12.runtimeDescriptorArray                       = true
@@ -326,8 +319,8 @@ _create_logical :: proc(device: ^Device) -> Error {
 	features.v12.descriptorBindingSampledImageUpdateAfterBind = true
 	features.v12.descriptorBindingUpdateUnusedWhilePending    = true
 
-	features.v13.dynamicRendering      = true
-	features.v13.synchronization2      = true
+	features.v13.dynamicRendering               = true
+	features.v13.synchronization2               = true
 	features.v13.shaderDemoteToHelperInvocation = true // `discard` in shaders. Every Vulkan 1.3 driver has it.
 
 	priority: f32 = 1
@@ -379,10 +372,7 @@ _has_extension :: proc(extensions: []vk.ExtensionProperties, name: cstring) -> b
 
 @(private="file")
 _has_validation_layer :: proc() -> bool {
-	count: u32
-	if vk.EnumerateInstanceLayerProperties(&count, nil) != .SUCCESS { return false }
-	layers := make([]vk.LayerProperties, count, context.temp_allocator)
-	if vk.EnumerateInstanceLayerProperties(&count, raw_data(layers)) != .SUCCESS { return false }
+	layers, _ := _list(vk.EnumerateInstanceLayerProperties, vk.LayerProperties)
 	for &layer in layers {
 		if cstring(&layer.layerName[0]) == VALIDATION_LAYER { return true }
 	}
@@ -419,20 +409,52 @@ _check :: proc(result: vk.Result, loc := #caller_location) -> Error {
 	return .Unknown
 }
 
+// Vulkan gives a list in two calls of the same procedure: first how long it is, and then what is in it. These do both, for
+// procedures with 0, 1 or 2 parameters before that. `T` is what the list has. The list is in the temporary allocator.
+@(private)
+_list :: proc{_list_0, _list_1, _list_2}
+
+@(private="file")
+_list_0 :: proc(call: $P, $T: typeid, loc := #caller_location) -> (items: []T, err: Error) {
+	count: u32
+	_check(call(&count, nil), loc) or_return
+	items = make([]T, count, context.temp_allocator)
+	_check(call(&count, raw_data(items)), loc) or_return
+	return items[:count], nil
+}
+
+@(private="file")
+_list_1 :: proc(call: $P, $T: typeid, a: $A, loc := #caller_location) -> (items: []T, err: Error) {
+	count: u32
+	_check(call(a, &count, nil), loc) or_return
+	items = make([]T, count, context.temp_allocator)
+	_check(call(a, &count, raw_data(items)), loc) or_return
+	return items[:count], nil
+}
+
+@(private="file")
+_list_2 :: proc(call: $P, $T: typeid, a: $A, b: $B, loc := #caller_location) -> (items: []T, err: Error) {
+	count: u32
+	_check(call(a, b, &count, nil), loc) or_return
+	items = make([]T, count, context.temp_allocator)
+	_check(call(a, b, &count, raw_data(items)), loc) or_return
+	return items[:count], nil
+}
+
 @(private)
 _FORMATS := [Format]vk.Format{
-	.Unknown     = .UNDEFINED,
-	.BGRA8_Unorm = .B8G8R8A8_UNORM,
-	.BGRA8_Srgb  = .B8G8R8A8_SRGB,
-	.RGBA8_Unorm = .R8G8B8A8_UNORM,
-	.RGBA8_Srgb  = .R8G8B8A8_SRGB,
-	.R8_Unorm    = .R8_UNORM,
-	.BC1_Srgb    = .BC1_RGB_SRGB_BLOCK,
+	.Unknown      = .UNDEFINED,
+	.BGRA8_Unorm  = .B8G8R8A8_UNORM,
+	.BGRA8_Srgb   = .B8G8R8A8_SRGB,
+	.RGBA8_Unorm  = .R8G8B8A8_UNORM,
+	.RGBA8_Srgb   = .R8G8B8A8_SRGB,
+	.R8_Unorm     = .R8_UNORM,
+	.BC1_Srgb     = .BC1_RGB_SRGB_BLOCK,
 	.RGBA16_Float = .R16G16B16A16_SFLOAT,
 	.RGBA32_Float = .R32G32B32A32_SFLOAT,
-	.R32_Float   = .R32_SFLOAT,
-	.RG32_Float  = .R32G32_SFLOAT,
-	.D32_Float   = .D32_SFLOAT,
+	.R32_Float    = .R32_SFLOAT,
+	.RG32_Float   = .R32G32_SFLOAT,
+	.D32_Float    = .D32_SFLOAT,
 }
 
 @(private)

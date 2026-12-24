@@ -23,6 +23,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:reflect"
+import "core:slice"
 import "core:strings"
 import "forge:platform"
 
@@ -85,7 +86,7 @@ create :: proc(kinds: [$A]Kind, allocator := context.allocator) -> ^State where 
 }
 
 destroy :: proc(input: ^State) {
-	for &profile in input.profiles { profile_destroy(&profile) }
+	for &profile in input.profiles { _profile_destroy(&profile) }
 	delete(input.profiles)
 	for slot in input.slots { delete(slot.references) }
 	delete(input.actions, input.allocator)
@@ -208,8 +209,8 @@ _moved :: proc(reference: ^f64, raw: f64, binding: Binding) -> bool {
 // Keys and buttons are one-sided too, but go back when you let go.
 @(private)
 _is_lever :: proc(binding: Binding) -> bool {
-	part, is_part := binding.positive.(Part)
-	return is_part && part.kind == .Axis && part.one_sided && binding.negative == nil
+	part, _ := binding.positive.(Part)
+	return part.kind == .Axis && part.one_sided && binding.negative == nil
 }
 
 @(private)
@@ -264,7 +265,7 @@ part_value :: proc(device: platform.Device, part: Part) -> (value: f64) {
 @(private)
 _update_slots :: proc(input: ^State, devices: []platform.Device) {
 	if input.slots[KEYBOARD].profile < 0 {
-		input.slots[KEYBOARD].profile = profile_for(input, 0, 0, "keyboard")
+		input.slots[KEYBOARD].profile = _profile_for(input, 0, 0, "keyboard")
 		_reset_references(input, KEYBOARD)
 	}
 	for device, i in devices {
@@ -274,14 +275,20 @@ _update_slots :: proc(input: ^State, devices: []platform.Device) {
 		slot.device.name = {} // it points into `devices`: use that of the profile
 		if !device.connected { slot.profile = -1 }
 		if new_one || !device.connected {
-			for &action in input.actions {
-				if owner, owned := action.owner.?; owned && owner.slot == i + 1 { action.owner = nil }
-			}
+			_let_go(input, i + 1)
 		}
 		if new_one {
-			slot.profile = profile_for(input, device.maker, device.product, device.name)
+			slot.profile = _profile_for(input, device.maker, device.product, device.name)
 			_reset_references(input, i + 1)
 		}
+	}
+}
+
+// The device in this slot no longer has any action.
+@(private)
+_let_go :: proc(input: ^State, slot: int) {
+	for &action in input.actions {
+		if owner, owned := action.owner.?; owned && owner.slot == slot { action.owner = nil }
 	}
 }
 
@@ -295,15 +302,14 @@ _reset_references :: proc(input: ^State, slot: int) {
 
 // The number of the profile for this type of device. If we don't know it, that's a new one without bindings.
 @(private)
-profile_for :: proc(input: ^State, maker, product: u16, name: string) -> int {
+_profile_for :: proc(input: ^State, maker, product: u16, name: string) -> int {
+	id := Device_Id{maker, product}
 	for &profile, i in input.profiles {
-		for id in profile.ids[:profile.id_count] {
-			if id == {maker, product} { return i }
-		}
+		if slice.contains(profile.ids[:profile.id_count], id) { return i }
 	}
-	profile := profile_make(input.allocator)
+	profile := _profile_make(input.allocator)
 	profile.name     = strings.clone(name, input.allocator)
-	profile.ids[0]   = {maker, product}
+	profile.ids[0]   = id
 	profile.id_count = 1
 	append(&input.profiles, profile)
 	return len(input.profiles) - 1

@@ -36,7 +36,7 @@ _SHADER_STAGES :: vk.ShaderStageFlags{.VERTEX, .FRAGMENT, .COMPUTE}
 _Texture :: struct {
 	handle:   Texture,
 	readable: bool, // by shaders, so it's in the bindless array. Only the images of a swapchain aren't.
-	depth:    bool,
+	is_depth: bool,
 	layout:   vk.ImageLayout, // of targets that shaders can read, after the commands so far. See _target_barrier.
 	image:    vk.Image,
 	memory:   vk.DeviceMemory, // zero for the images of a swapchain, which owns them
@@ -47,7 +47,7 @@ _Texture :: struct {
 }
 
 @(private)
-_buffer_create :: proc(device: ^Device, size: int, gpu_only := false) -> (handle: Buffer, err: Error) {
+_buffer_create :: proc(device: ^Device, size: int, gpu_only: bool) -> (handle: Buffer, err: Error) {
 	d := &device.backend
 
 	b := _Buffer{size = size}
@@ -156,24 +156,32 @@ _find_memory_type :: proc(d: ^_Device, allowed: u32, flags: vk.MemoryPropertyFla
 _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture, err: Error) {
 	d := &device.backend
 
-	is_depth := desc.format == .D32_Float
-	t: _Texture
-	t.readable = true
-	t.depth    = is_depth
-	t.size     = desc.size
-	t.mipmaps  = max(desc.mipmaps, 1)
+	t := _Texture{
+		readable = true,
+		is_depth = desc.format == .D32_Float,
+		size     = desc.size,
+		mipmaps  = max(desc.mipmaps, 1),
+	}
 	defer if err != nil { _texture_free(d, &t) }
+
+	usage := vk.ImageUsageFlags{.SAMPLED}
+	switch {
+	case desc.pixels != nil: usage += {.TRANSFER_DST}
+	case t.is_depth:         usage += {.DEPTH_STENCIL_ATTACHMENT}
+	case t.mipmaps == 1:     usage += {.COLOR_ATTACHMENT}
+	case:                    usage += {.COLOR_ATTACHMENT, .TRANSFER_SRC, .TRANSFER_DST} // see _cmd_make_mipmaps
+	}
 
 	_check(vk.CreateImage(d.logical, &vk.ImageCreateInfo{
 		sType       = .IMAGE_CREATE_INFO,
 		imageType   = .D2,
 		format      = _FORMATS[desc.format],
 		extent      = {u32(desc.size.x), u32(desc.size.y), 1},
-		mipLevels   = u32(max(desc.mipmaps, 1)),
+		mipLevels   = u32(t.mipmaps),
 		arrayLayers = 1,
 		samples     = {._1},
 		tiling      = .OPTIMAL, // the driver arranges the pixels as it likes, usually in small tiles
-		usage       = {.SAMPLED, .TRANSFER_DST} if desc.pixels != nil else {.SAMPLED, .DEPTH_STENCIL_ATTACHMENT} if is_depth else {.SAMPLED, .COLOR_ATTACHMENT} if t.mipmaps == 1 else {.SAMPLED, .COLOR_ATTACHMENT, .TRANSFER_SRC, .TRANSFER_DST},
+		usage       = usage,
 	}, nil, &t.image)) or_return
 
 	requirements: vk.MemoryRequirements
@@ -189,26 +197,12 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 	}, nil, &t.memory)) or_return
 	_check(vk.BindImageMemory(d.logical, t.image, t.memory, 0)) or_return
 
-	_check(vk.CreateImageView(d.logical, &vk.ImageViewCreateInfo{
-		sType            = .IMAGE_VIEW_CREATE_INFO,
-		image            = t.image,
-		viewType         = .D2,
-		format           = _FORMATS[desc.format],
-		subresourceRange = {aspectMask = {.DEPTH} if is_depth else {.COLOR}, levelCount = vk.REMAINING_MIP_LEVELS, layerCount = 1},
-	}, nil, &t.view)) or_return
-
+	t.view = _view_create(d, t.image, desc.format, _mipmaps(0, t.mipmaps, t.is_depth)) or_return
 	if desc.pixels == nil && t.mipmaps > 1 {
-		_check(vk.CreateImageView(d.logical, &vk.ImageViewCreateInfo{
-			sType            = .IMAGE_VIEW_CREATE_INFO,
-			image            = t.image,
-			viewType         = .D2,
-			format           = _FORMATS[desc.format],
-			subresourceRange = {aspectMask = {.COLOR}, levelCount = 1, layerCount = 1},
-		}, nil, &t.target)) or_return
+		t.target = _view_create(d, t.image, desc.format, _mipmaps(0, 1)) or_return
 	}
-
 	if desc.pixels != nil {
-		_upload_pixels(device, t.image, desc) or_return
+		_upload_pixels(device, t, desc) or_return
 	}
 
 	ok: bool
@@ -219,50 +213,47 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 	return handle, nil
 }
 
+@(private)
+_view_create :: proc(d: ^_Device, image: vk.Image, format: Format, range: vk.ImageSubresourceRange) -> (view: vk.ImageView, err: Error) {
+	err = _check(vk.CreateImageView(d.logical, &vk.ImageViewCreateInfo{
+		sType            = .IMAGE_VIEW_CREATE_INFO,
+		image            = image,
+		viewType         = .D2,
+		format           = _FORMATS[format],
+		subresourceRange = range,
+	}, nil, &view))
+	return
+}
+
 /*
 Images on the graphics card are arranged in a way only the driver knows, so we can't write them directly.
 We write the pixels to a temporary ("staging") buffer, and the GPU copies and rearranges them.
 */
 @(private="file")
-_upload_pixels :: proc(device: ^Device, image: vk.Image, desc: Texture_Desc) -> Error {
+_upload_pixels :: proc(device: ^Device, t: _Texture, desc: Texture_Desc) -> Error {
 	d := &device.backend
-	all_mipmaps := vk.ImageSubresourceRange{aspectMask = {.COLOR}, levelCount = vk.REMAINING_MIP_LEVELS, layerCount = 1}
 
-	staging := _buffer_create(device, len(desc.pixels)) or_return
+	staging := _buffer_create(device, len(desc.pixels), false) or_return
 	defer _buffer_destroy(device, staging)
 	copy(_buffer_bytes(device, staging), desc.pixels)
 
 	pool: vk.CommandPool
-	_check(vk.CreateCommandPool(d.logical, &vk.CommandPoolCreateInfo{
-		sType            = .COMMAND_POOL_CREATE_INFO,
-		flags            = {.TRANSIENT},
-		queueFamilyIndex = d.queue_family,
-	}, nil, &pool)) or_return
+	cmd:  vk.CommandBuffer
 	defer vk.DestroyCommandPool(d.logical, pool, nil)
-
-	cmd: vk.CommandBuffer
-	_check(vk.AllocateCommandBuffers(d.logical, &vk.CommandBufferAllocateInfo{
-		sType              = .COMMAND_BUFFER_ALLOCATE_INFO,
-		commandPool        = pool,
-		level              = .PRIMARY,
-		commandBufferCount = 1,
-	}, &cmd)) or_return
-	_check(vk.BeginCommandBuffer(cmd, &vk.CommandBufferBeginInfo{
-		sType = .COMMAND_BUFFER_BEGIN_INFO,
-		flags = {.ONE_TIME_SUBMIT},
-	})) or_return
+	_commands_create(d, &pool, &cmd) or_return
+	_commands_begin(cmd) or_return
 
 	_image_barrier(cmd, vk.ImageMemoryBarrier2{
 		dstStageMask     = {.COPY},
 		dstAccessMask    = {.TRANSFER_WRITE},
 		oldLayout        = .UNDEFINED,
 		newLayout        = .TRANSFER_DST_OPTIMAL,
-		image            = image,
-		subresourceRange = all_mipmaps,
+		image            = t.image,
+		subresourceRange = _mipmaps(0, t.mipmaps),
 	})
 	offset, size := 0, desc.size
-	for mipmap in 0..<max(desc.mipmaps, 1) {
-		vk.CmdCopyBufferToImage(cmd, _get_buffer(d, staging).buffer, image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
+	for mipmap in 0..<t.mipmaps {
+		vk.CmdCopyBufferToImage(cmd, _get_buffer(d, staging).buffer, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
 			bufferOffset     = vk.DeviceSize(offset),
 			imageSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap), layerCount = 1},
 			imageExtent      = {u32(size.x), u32(size.y), 1},
@@ -273,12 +264,12 @@ _upload_pixels :: proc(device: ^Device, image: vk.Image, desc: Texture_Desc) -> 
 	_image_barrier(cmd, vk.ImageMemoryBarrier2{
 		srcStageMask     = {.COPY},
 		srcAccessMask    = {.TRANSFER_WRITE},
-		dstStageMask     = {.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER},
+		dstStageMask     = _SHADERS,
 		dstAccessMask    = {.SHADER_SAMPLED_READ},
 		oldLayout        = .TRANSFER_DST_OPTIMAL,
 		newLayout        = .SHADER_READ_ONLY_OPTIMAL,
-		image            = image,
-		subresourceRange = all_mipmaps,
+		image            = t.image,
+		subresourceRange = _mipmaps(0, t.mipmaps),
 	})
 	_check(vk.EndCommandBuffer(cmd)) or_return
 

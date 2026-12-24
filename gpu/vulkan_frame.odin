@@ -92,19 +92,8 @@ _swapchain_create :: proc(swapchain: ^Swapchain, desc: Swapchain_Desc) -> Error 
 	}, nil, &s.timeline)) or_return
 
 	for &slot in s.slots {
-		_check(vk.CreateCommandPool(d.logical, &vk.CommandPoolCreateInfo{
-			sType            = .COMMAND_POOL_CREATE_INFO,
-			flags            = {.TRANSIENT},
-			queueFamilyIndex = d.queue_family,
-		}, nil, &slot.pool)) or_return
-
 		slot.cmd.device = swapchain.device
-		_check(vk.AllocateCommandBuffers(d.logical, &vk.CommandBufferAllocateInfo{
-			sType              = .COMMAND_BUFFER_ALLOCATE_INFO,
-			commandPool        = slot.pool,
-			level              = .PRIMARY,
-			commandBufferCount = 1,
-		}, &slot.cmd.backend.buffer)) or_return
+		_commands_create(d, &slot.pool, &slot.cmd.backend.buffer) or_return
 
 		if d.timestamp_period > 0 {
 			_check(vk.CreateQueryPool(d.logical, &vk.QueryPoolCreateInfo{
@@ -178,12 +167,7 @@ _choose_format :: proc(swapchain: ^Swapchain) -> Error {
 	d := &swapchain.device.backend
 	s := &swapchain.backend
 
-	count: u32
-	_check(vk.GetPhysicalDeviceSurfaceFormatsKHR(d.physical, s.surface, &count, nil)) or_return
-	formats := make([]vk.SurfaceFormatKHR, count, context.temp_allocator)
-	_check(vk.GetPhysicalDeviceSurfaceFormatsKHR(d.physical, s.surface, &count, raw_data(formats))) or_return
-
-	for format in formats[:count] {
+	for format in _list(vk.GetPhysicalDeviceSurfaceFormatsKHR, vk.SurfaceFormatKHR, d.physical, s.surface) or_return {
 		if format.colorSpace != .SRGB_NONLINEAR { continue }
 		known := _format_from_vk(format.format)
 		if known == .BGRA8_Srgb || known == .RGBA8_Srgb {
@@ -257,29 +241,17 @@ _recreate :: proc(swapchain: ^Swapchain) -> (created: bool, err: Error) {
 	s.swapchain    = new_swapchain
 	swapchain.size = {int(extent.width), int(extent.height)}
 
-	count: u32
-	_check(vk.GetSwapchainImagesKHR(d.logical, s.swapchain, &count, nil)) or_return
-	images := make([]vk.Image, count, context.temp_allocator)
-	_check(vk.GetSwapchainImagesKHR(d.logical, s.swapchain, &count, raw_data(images))) or_return
-
+	images := _list(vk.GetSwapchainImagesKHR, vk.Image, d.logical, s.swapchain) or_return
 	alloc_err: runtime.Allocator_Error
-	s.images, alloc_err = make([]_Swapchain_Image, count, swapchain.device.allocator)
+	s.images, alloc_err = make([]_Swapchain_Image, len(images), swapchain.device.allocator)
 	if alloc_err != nil { return false, .Out_Of_Memory }
 
 	for image, i in images {
 		_create_semaphore(d, &s.images[i].render_finished) or_return
 
-		view: vk.ImageView
-		_check(vk.CreateImageView(d.logical, &vk.ImageViewCreateInfo{
-			sType            = .IMAGE_VIEW_CREATE_INFO,
-			image            = image,
-			viewType         = .D2,
-			format           = _FORMATS[swapchain.format],
-			subresourceRange = _COLOR_RANGE,
-		}, nil, &view)) or_return
-
+		view := _view_create(d, image, swapchain.format, _mipmaps(0, 1)) or_return
 		ok: bool
-		if s.images[i].texture, ok = hm.add(&d.textures, _Texture{image = image, view = view}); !ok {
+		if s.images[i].texture, ok = hm.add(&d.textures, _Texture{image = image, view = view, mipmaps = 1}); !ok {
 			vk.DestroyImageView(d.logical, view, nil)
 			return false, .Out_Of_Handles
 		}
@@ -315,15 +287,9 @@ _choose_present_mode :: proc(swapchain: ^Swapchain) -> (mode: vk.PresentModeKHR,
 		return .FIFO, nil
 	}
 
-	d := &swapchain.device.backend
-	surface := swapchain.backend.surface
-	count: u32
-	_check(vk.GetPhysicalDeviceSurfacePresentModesKHR(d.physical, surface, &count, nil)) or_return
-	modes := make([]vk.PresentModeKHR, count, context.temp_allocator)
-	_check(vk.GetPhysicalDeviceSurfacePresentModesKHR(d.physical, surface, &count, raw_data(modes))) or_return
-
 	mode = .FIFO
-	for available in modes[:count] {
+	physical, surface := swapchain.device.backend.physical, swapchain.backend.surface
+	for available in _list(vk.GetPhysicalDeviceSurfacePresentModesKHR, vk.PresentModeKHR, physical, surface) or_return {
 		if available == .MAILBOX   { return .MAILBOX, nil }
 		if available == .IMMEDIATE { mode = .IMMEDIATE }
 	}
@@ -372,10 +338,7 @@ _frame_begin :: proc(swapchain: ^Swapchain) -> (frame: Frame, ok: bool, err: Err
 	}
 
 	_check(vk.ResetCommandPool(d.logical, slot.pool, {})) or_return
-	_check(vk.BeginCommandBuffer(slot.cmd.backend.buffer, &vk.CommandBufferBeginInfo{
-		sType = .COMMAND_BUFFER_BEGIN_INFO,
-		flags = {.ONE_TIME_SUBMIT},
-	})) or_return
+	_commands_begin(slot.cmd.backend.buffer) or_return
 	slot.cmd.has_pipeline = false
 	clear(&slot.cmd.backend.timing_names)
 	if d.timestamp_period > 0 {
@@ -397,7 +360,7 @@ _frame_begin :: proc(swapchain: ^Swapchain) -> (frame: Frame, ok: bool, err: Err
 		oldLayout        = .UNDEFINED,
 		newLayout        = .COLOR_ATTACHMENT_OPTIMAL,
 		image            = _get_texture(d, texture).image,
-		subresourceRange = _COLOR_RANGE,
+		subresourceRange = _mipmaps(0, 1),
 	})
 
 	s.frame_number = number
@@ -428,7 +391,7 @@ _frame_end :: proc(swapchain: ^Swapchain, frame: Frame) -> Error {
 		oldLayout        = .COLOR_ATTACHMENT_OPTIMAL,
 		newLayout        = .PRESENT_SRC_KHR,
 		image            = _get_texture(d, image.texture).image,
-		subresourceRange = _COLOR_RANGE,
+		subresourceRange = _mipmaps(0, 1),
 	})
 	if len(slot.cmd.backend.timing_names) > 0 {
 		_write_timestamp(&slot.cmd)
@@ -593,7 +556,6 @@ The GPU tests depth before the fragment shader if it can ("early"), and otherwis
 @(private="file")
 _target_barrier :: proc(cmd: ^Command_Buffer, target: Texture, layout: vk.ImageLayout, load_op: Load_Op) {
 	DRAWING :: vk.PipelineStageFlags2{.COLOR_ATTACHMENT_OUTPUT, .EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS}
-	READING :: vk.PipelineStageFlags2{.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER}
 	WRITES  :: vk.AccessFlags2{.COLOR_ATTACHMENT_WRITE, .DEPTH_STENCIL_ATTACHMENT_WRITE}
 	READS   :: vk.AccessFlags2{.COLOR_ATTACHMENT_READ, .DEPTH_STENCIL_ATTACHMENT_READ}
 
@@ -601,14 +563,14 @@ _target_barrier :: proc(cmd: ^Command_Buffer, target: Texture, layout: vk.ImageL
 	before := t.layout if t.readable else .COLOR_ATTACHMENT_OPTIMAL
 	to_read := layout == .SHADER_READ_ONLY_OPTIMAL
 	_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
-		srcStageMask     = DRAWING if to_read else DRAWING + READING,
+		srcStageMask     = DRAWING if to_read else DRAWING + _SHADERS,
 		srcAccessMask    = WRITES,
-		dstStageMask     = READING if to_read else DRAWING,
+		dstStageMask     = _SHADERS if to_read else DRAWING,
 		dstAccessMask    = {.SHADER_SAMPLED_READ} if to_read else READS + WRITES,
 		oldLayout        = before if load_op == .Load || !t.readable else .UNDEFINED, // that loses the contents, which is faster
 		newLayout        = layout,
 		image            = t.image,
-		subresourceRange = {aspectMask = {.DEPTH} if t.depth else {.COLOR}, levelCount = vk.REMAINING_MIP_LEVELS, layerCount = 1},
+		subresourceRange = _mipmaps(0, t.mipmaps, t.is_depth),
 	})
 	t.layout = layout
 }
@@ -619,27 +581,26 @@ _cmd_make_mipmaps :: proc(cmd: ^Command_Buffer, texture: Texture) {
 	t := _get_texture(&cmd.device.backend, texture)
 	assert(t.target != 0 && t.layout == .SHADER_READ_ONLY_OPTIMAL, "draw to it first, and it must have mipmaps")
 
-	READING :: vk.PipelineStageFlags2{.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER}
 	size := t.size
 	for mipmap in 1..<t.mipmaps {
 		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
-			srcStageMask     = READING if mipmap == 1 else {.BLIT},
+			srcStageMask     = _SHADERS if mipmap == 1 else {.BLIT},
 			srcAccessMask    = {} if mipmap == 1 else {.TRANSFER_WRITE},
 			dstStageMask     = {.BLIT},
 			dstAccessMask    = {.TRANSFER_READ},
 			oldLayout        = .SHADER_READ_ONLY_OPTIMAL if mipmap == 1 else .TRANSFER_DST_OPTIMAL,
 			newLayout        = .TRANSFER_SRC_OPTIMAL,
 			image            = t.image,
-			subresourceRange = {aspectMask = {.COLOR}, baseMipLevel = u32(mipmap - 1), levelCount = 1, layerCount = 1},
+			subresourceRange = _mipmaps(mipmap - 1, 1),
 		})
 		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
-			srcStageMask     = READING,
+			srcStageMask     = _SHADERS,
 			dstStageMask     = {.BLIT},
 			dstAccessMask    = {.TRANSFER_WRITE},
 			oldLayout        = .UNDEFINED,
 			newLayout        = .TRANSFER_DST_OPTIMAL,
 			image            = t.image,
-			subresourceRange = {aspectMask = {.COLOR}, baseMipLevel = u32(mipmap), levelCount = 1, layerCount = 1},
+			subresourceRange = _mipmaps(mipmap, 1),
 		})
 		half := mipmap_size(size)
 		vk.CmdBlitImage(cmd.backend.buffer, t.image, .TRANSFER_SRC_OPTIMAL, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.ImageBlit{
@@ -654,12 +615,12 @@ _cmd_make_mipmaps :: proc(cmd: ^Command_Buffer, texture: Texture) {
 		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
 			srcStageMask     = {.BLIT},
 			srcAccessMask    = {.TRANSFER_WRITE},
-			dstStageMask     = READING,
+			dstStageMask     = _SHADERS,
 			dstAccessMask    = {.SHADER_SAMPLED_READ},
 			oldLayout        = layout,
 			newLayout        = .SHADER_READ_ONLY_OPTIMAL,
 			image            = t.image,
-			subresourceRange = {aspectMask = {.COLOR}, baseMipLevel = u32(first), levelCount = u32(count), layerCount = 1},
+			subresourceRange = _mipmaps(first, count),
 		})
 	}
 	finish(cmd, t, .TRANSFER_SRC_OPTIMAL, 0, t.mipmaps - 1)
@@ -675,25 +636,16 @@ _cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) -> (is_compu
 
 @(private)
 _cmd_dispatch :: proc(cmd: ^Command_Buffer, groups: [3]int) {
-	barrier :: proc(cmd: ^Command_Buffer, barrier: vk.MemoryBarrier2) {
-		barrier := barrier
-		barrier.sType = .MEMORY_BARRIER_2
-		vk.CmdPipelineBarrier2(cmd.backend.buffer, &vk.DependencyInfo{
-			sType              = .DEPENDENCY_INFO,
-			memoryBarrierCount = 1,
-			pMemoryBarriers    = &barrier,
-		})
-	}
 	// Whoever still reads the buffers, also in the previous frame, has to finish before we overwrite them.
-	barrier(cmd, {
-		srcStageMask = {.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER},
+	_memory_barrier(cmd.backend.buffer, {
+		srcStageMask = _SHADERS,
 		dstStageMask = {.COMPUTE_SHADER},
 	})
 	vk.CmdDispatch(cmd.backend.buffer, u32(groups.x), u32(groups.y), u32(groups.z))
-	barrier(cmd, {
+	_memory_barrier(cmd.backend.buffer, {
 		srcStageMask  = {.COMPUTE_SHADER},
 		srcAccessMask = {.SHADER_WRITE},
-		dstStageMask  = {.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER, .INDEX_INPUT, .COPY},
+		dstStageMask  = _SHADERS + {.INDEX_INPUT, .COPY},
 		dstAccessMask = {.SHADER_READ, .SHADER_WRITE, .INDEX_READ, .TRANSFER_READ},
 	})
 }
@@ -733,21 +685,34 @@ _cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, t
 		size      = vk.DeviceSize(size),
 	})
 	// The GPU overlaps commands where it can. This makes shaders wait until the copy is done.
-	vk.CmdPipelineBarrier2(cmd.backend.buffer, &vk.DependencyInfo{
-		sType              = .DEPENDENCY_INFO,
-		memoryBarrierCount = 1,
-		pMemoryBarriers    = &vk.MemoryBarrier2{
-			sType         = .MEMORY_BARRIER_2,
-			srcStageMask  = {.COPY},
-			srcAccessMask = {.TRANSFER_WRITE},
-			dstStageMask  = {.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER, .INDEX_INPUT},
-			dstAccessMask = {.SHADER_READ, .INDEX_READ},
-		},
+	_memory_barrier(cmd.backend.buffer, {
+		srcStageMask  = {.COPY},
+		srcAccessMask = {.TRANSFER_WRITE},
+		dstStageMask  = _SHADERS + {.INDEX_INPUT},
+		dstAccessMask = {.SHADER_READ, .INDEX_READ},
 	})
 }
 
+// All stages that run shaders, for barriers.
 @(private)
-_COLOR_RANGE :: vk.ImageSubresourceRange{aspectMask = {.COLOR}, levelCount = 1, layerCount = 1}
+_SHADERS :: vk.PipelineStageFlags2{.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER}
+
+// `count` mipmaps of an image, from `first`.
+@(private)
+_mipmaps :: proc(first, count: int, is_depth := false) -> vk.ImageSubresourceRange {
+	return {aspectMask = {.DEPTH} if is_depth else {.COLOR}, baseMipLevel = u32(first), levelCount = u32(count), layerCount = 1}
+}
+
+@(private="file")
+_memory_barrier :: proc(cmd: vk.CommandBuffer, barrier: vk.MemoryBarrier2) {
+	barrier := barrier
+	barrier.sType = .MEMORY_BARRIER_2
+	vk.CmdPipelineBarrier2(cmd, &vk.DependencyInfo{
+		sType              = .DEPENDENCY_INFO,
+		memoryBarrierCount = 1,
+		pMemoryBarriers    = &barrier,
+	})
+}
 
 @(private)
 _image_barrier :: proc(cmd: vk.CommandBuffer, barrier: vk.ImageMemoryBarrier2) {
@@ -760,6 +725,30 @@ _image_barrier :: proc(cmd: vk.CommandBuffer, barrier: vk.ImageMemoryBarrier2) {
 		imageMemoryBarrierCount = 1,
 		pImageMemoryBarriers    = &barrier,
 	})
+}
+
+// Memory for commands, and a list of commands in it.
+@(private)
+_commands_create :: proc(d: ^_Device, pool: ^vk.CommandPool, buffer: ^vk.CommandBuffer) -> Error {
+	_check(vk.CreateCommandPool(d.logical, &vk.CommandPoolCreateInfo{
+		sType            = .COMMAND_POOL_CREATE_INFO,
+		flags            = {.TRANSIENT},
+		queueFamilyIndex = d.queue_family,
+	}, nil, pool)) or_return
+	return _check(vk.AllocateCommandBuffers(d.logical, &vk.CommandBufferAllocateInfo{
+		sType              = .COMMAND_BUFFER_ALLOCATE_INFO,
+		commandPool        = pool^,
+		level              = .PRIMARY,
+		commandBufferCount = 1,
+	}, buffer))
+}
+
+@(private)
+_commands_begin :: proc(buffer: vk.CommandBuffer) -> Error {
+	return _check(vk.BeginCommandBuffer(buffer, &vk.CommandBufferBeginInfo{
+		sType = .COMMAND_BUFFER_BEGIN_INFO,
+		flags = {.ONE_TIME_SUBMIT},
+	}))
 }
 
 @(private="file")

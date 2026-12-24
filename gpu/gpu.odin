@@ -82,12 +82,12 @@ Timing :: struct {
 }
 
 Command_Buffer :: struct {
-	device:           ^Device,
-	render_size:      [2]int,
-	is_rendering:     bool,
-	has_pipeline:     bool,
-	is_compute:       bool, // the pipeline
-	backend:          _Command_Buffer,
+	device:       ^Device,
+	render_size:  [2]int,
+	is_rendering: bool,
+	has_pipeline: bool,
+	is_compute:   bool, // the pipeline
+	backend:      _Command_Buffer,
 }
 
 Frame :: struct {
@@ -143,13 +143,13 @@ Format :: enum {
 	BGRA8_Srgb,
 	RGBA8_Unorm,
 	RGBA8_Srgb,
-	R8_Unorm,  // one channel, such as the shapes of letters
-	BC1_Srgb,  // compressed, 8 bytes for each block of 4 x 4 pixels. Shaders read it like any other.
+	R8_Unorm,     // one channel, such as the shapes of letters
+	BC1_Srgb,     // compressed, 8 bytes for each block of 4 x 4 pixels. Shaders read it like any other.
 	RGBA16_Float, // light, which can be brighter than white
 	RGBA32_Float, // the same, also for light that is a million times weaker
-	R32_Float, // plain numbers instead of colors, for calculating with
+	R32_Float,    // plain numbers instead of colors, for calculating with
 	RG32_Float,
-	D32_Float, // for depth only
+	D32_Float,    // for depth only
 }
 
 /*
@@ -158,8 +158,8 @@ which is slow: create pipelines while loading, not while drawing.
 */
 Pipeline_Desc :: struct {
 	shader:         []u32,    // SPIR-V, containing both entry points
-	vertex_entry:   string,
-	fragment_entry: string,
+	vertex_entry:   string,   // "vertex_main" if you leave it empty
+	fragment_entry: string,   // "fragment_main"
 	color_formats:  []Format, // of the targets it will draw to
 
 	// Leave as `.Unknown` to draw without a depth target.
@@ -322,6 +322,14 @@ buffer_create :: proc(device: ^Device, size: int, gpu_only := false) -> (buffer:
 	return _buffer_create(device, size, gpu_only)
 }
 
+// The same, just large enough for `items` and with a copy of them.
+@(require_results)
+buffer_create_from :: proc(device: ^Device, items: []$T) -> (buffer: Buffer, err: Error) {
+	buffer = buffer_create(device, len(items) * size_of(T)) or_return
+	copy(buffer_bytes(device, buffer), ([^]byte)(raw_data(items))[:len(items) * size_of(T)])
+	return
+}
+
 // The GPU must be done with it. If in doubt, call `device_wait_idle` first.
 buffer_destroy :: proc(device: ^Device, buffer: Buffer) {
 	_buffer_destroy(device, buffer)
@@ -395,6 +403,9 @@ texture_destroy :: proc(device: ^Device, texture: Texture) {
 pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (pipeline: Pipeline, err: Error) {
 	assert(len(desc.shader) > 0, "pipeline needs a shader")
 	assert(len(desc.color_formats) <= MAX_COLOR_TARGETS, "too many color targets")
+	desc := desc
+	if desc.vertex_entry   == "" { desc.vertex_entry   = "vertex_main" }
+	if desc.fragment_entry == "" { desc.fragment_entry = "fragment_main" }
 	return _pipeline_create(device, desc)
 }
 
@@ -495,8 +506,7 @@ cmd_dispatch :: proc(cmd: ^Command_Buffer, groups: [3]int) {
 }
 
 cmd_draw :: proc(cmd: ^Command_Buffer, vertex_count: int, instance_count := 1) {
-	assert(cmd.is_rendering, "draw outside of cmd_begin_rendering and cmd_end_rendering")
-	assert(cmd.has_pipeline && !cmd.is_compute, "draw without a pipeline for drawing")
+	_assert_can_draw(cmd)
 	_cmd_draw(cmd, vertex_count, instance_count)
 }
 
@@ -505,7 +515,12 @@ Like `cmd_draw`, but the vertex shader gets the numbers in `indices`, a buffer o
 When triangles share a vertex, the GPU then only has to calculate it once.
 */
 cmd_draw_indexed :: proc(cmd: ^Command_Buffer, indices: Buffer, first, count: int) {
-	assert(cmd.is_rendering, "draw outside of cmd_begin_rendering and cmd_end_rendering")
-	assert(cmd.has_pipeline && !cmd.is_compute, "draw without a pipeline for drawing")
+	_assert_can_draw(cmd)
 	_cmd_draw_indexed(cmd, indices, first, count)
+}
+
+@(private="file")
+_assert_can_draw :: proc(cmd: ^Command_Buffer, loc := #caller_location) {
+	assert(cmd.is_rendering, "draw outside of cmd_begin_rendering and cmd_end_rendering", loc)
+	assert(cmd.has_pipeline && !cmd.is_compute, "draw without a pipeline for drawing", loc)
 }

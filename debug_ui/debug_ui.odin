@@ -78,7 +78,7 @@ create :: proc(device: ^gpu.Device, color_format: gpu.Format, allocator := conte
 	state.allocator = allocator
 	state.scale     = 1
 
-	mu.init(&state.ctx, set_clipboard, get_clipboard, state)
+	mu.init(&state.ctx, _set_clipboard, _get_clipboard, state)
 	state.ctx.text_width  = mu.default_atlas_text_width
 	state.ctx.text_height = mu.default_atlas_text_height
 
@@ -89,11 +89,9 @@ create :: proc(device: ^gpu.Device, color_format: gpu.Format, allocator := conte
 	}) or_return
 
 	state.pipeline = gpu.pipeline_create(device, {
-		shader         = #load("debug_ui.spv", []u32), // compiled from debug_ui.slang by build.sh
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {color_format},
-		blend          = .Alpha,
+		shader        = #load("debug_ui.spv", []u32), // compiled from debug_ui.slang by build.sh
+		color_formats = {color_format},
+		blend         = .Alpha,
 	}) or_return
 
 	for &buffer in state.quads {
@@ -118,7 +116,7 @@ destroy :: proc(ui: ^State) {
 begin :: proc(ui: ^State, window: ^platform.Window) -> ^mu.Context {
 	ui.window = window
 	ui.scale  = max(1, int(math.round(window.pixel_scale.y)))
-	feed_input(ui, window)
+	_feed_input(ui, window)
 	mu.begin(&ui.ctx)
 	return &ui.ctx
 }
@@ -251,19 +249,19 @@ draw :: proc(ui: ^State, frame: gpu.Frame) {
 			position := c.pos
 			for character in c.str {
 				glyph := mu.default_atlas[mu.DEFAULT_ATLAS_FONT + min(int(character), 127)]
-				push_quad(&batch, {position.x, position.y, glyph.w, glyph.h}, glyph, c.color)
+				_push_quad(&batch, {position.x, position.y, glyph.w, glyph.h}, glyph, c.color)
 				position.x += glyph.w
 			}
 		case ^mu.Command_Rect:
-			push_quad(&batch, c.rect, mu.default_atlas[mu.DEFAULT_ATLAS_WHITE], c.color)
+			_push_quad(&batch, c.rect, mu.default_atlas[mu.DEFAULT_ATLAS_WHITE], c.color)
 		case ^mu.Command_Icon:
 			icon := mu.default_atlas[int(c.id)]
 			x := c.rect.x + (c.rect.w - icon.w) / 2
 			y := c.rect.y + (c.rect.h - icon.h) / 2
-			push_quad(&batch, {x, y, icon.w, icon.h}, icon, c.color)
+			_push_quad(&batch, {x, y, icon.w, icon.h}, icon, c.color)
 		case ^mu.Command_Clip:
 			// What we have so far was not clipped by this rectangle, so draw it before changing it.
-			flush(&batch)
+			_flush(&batch)
 			gpu.cmd_set_scissor(cmd,
 				[2]int{int(c.rect.x), int(c.rect.y)} * ui.scale,
 				[2]int{int(c.rect.w), int(c.rect.h)} * ui.scale)
@@ -271,7 +269,7 @@ draw :: proc(ui: ^State, frame: gpu.Frame) {
 			// Followed by the iterator.
 		}
 	}
-	flush(&batch)
+	_flush(&batch)
 	if batch.overflowed {
 		log.warnf("debug_ui: more than %d letters and rectangles, not all are drawn", MAX_QUADS)
 	}
@@ -290,7 +288,7 @@ Batch :: struct {
 }
 
 @(private)
-push_quad :: proc(batch: ^Batch, rect, atlas: mu.Rect, color: mu.Color) {
+_push_quad :: proc(batch: ^Batch, rect, atlas: mu.Rect, color: mu.Color) {
 	if batch.count == len(batch.quads) {
 		batch.overflowed = true
 		return
@@ -307,7 +305,7 @@ push_quad :: proc(batch: ^Batch, rect, atlas: mu.Rect, color: mu.Color) {
 }
 
 @(private)
-flush :: proc(batch: ^Batch) {
+_flush :: proc(batch: ^Batch) {
 	count := batch.count - batch.drawn
 	if count == 0 { return }
 	batch.constants.quads = batch.address + gpu.Address(batch.drawn * size_of(Quad))
@@ -317,13 +315,13 @@ flush :: proc(batch: ^Batch) {
 }
 
 @(private)
-feed_input :: proc(ui: ^State, window: ^platform.Window) {
+_feed_input :: proc(ui: ^State, window: ^platform.Window) {
 	ctx := &ui.ctx
 	for event in window.events {
 		switch e in event {
 		case platform.Event_Mouse_Move:
 			if !window.mouse_captured {
-				p := to_ui(ui, window, e.position)
+				p := _to_ui(ui, window, e.position)
 				mu.input_mouse_move(ctx, p.x, p.y)
 			}
 		case platform.Event_Mouse_Button:
@@ -345,7 +343,7 @@ feed_input :: proc(ui: ^State, window: ^platform.Window) {
 				mu.input_scroll(ctx, i32(e.delta.x * -SCROLL_SPEED), i32(e.delta.y * -SCROLL_SPEED))
 			}
 		case platform.Event_Key:
-			if key, ok := to_ui_key(e.key); ok {
+			if key, ok := _to_ui_key(e.key); ok {
 				if e.action == .Release {
 					mu.input_key_up(ctx, key)
 				} else {
@@ -361,13 +359,13 @@ feed_input :: proc(ui: ^State, window: ^platform.Window) {
 }
 
 @(private)
-to_ui :: proc(ui: ^State, window: ^platform.Window, position: [2]f64) -> [2]i32 {
+_to_ui :: proc(ui: ^State, window: ^platform.Window, position: [2]f64) -> [2]i32 {
 	p := position * window.pixel_scale / f64(ui.scale)
 	return {i32(p.x), i32(p.y)}
 }
 
 @(private)
-to_ui_key :: proc(key: platform.Key) -> (result: mu.Key, ok: bool) {
+_to_ui_key :: proc(key: platform.Key) -> (result: mu.Key, ok: bool) {
 	#partial switch key {
 	case .Left_Shift,   .Right_Shift:   return .SHIFT,     true
 	case .Left_Control, .Right_Control: return .CTRL,      true
@@ -388,12 +386,12 @@ to_ui_key :: proc(key: platform.Key) -> (result: mu.Key, ok: bool) {
 }
 
 @(private)
-set_clipboard :: proc(user_data: rawptr, text: string) -> (ok: bool) {
+_set_clipboard :: proc(user_data: rawptr, text: string) -> (ok: bool) {
 	platform.clipboard_set((^State)(user_data).window, text)
 	return true
 }
 
 @(private)
-get_clipboard :: proc(user_data: rawptr) -> (text: string, ok: bool) {
+_get_clipboard :: proc(user_data: rawptr) -> (text: string, ok: bool) {
 	return platform.clipboard((^State)(user_data).window), true
 }
