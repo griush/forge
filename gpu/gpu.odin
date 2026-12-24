@@ -212,9 +212,13 @@ defined contents.
 "Mipmaps" are smaller versions of the same image, each half the size of the one before, rounded down. Without them
 a texture that is far away flickers, as each pixel on the screen then picks one of many in the texture. They come
 after each other in `pixels`, the largest first. Of a target, you only draw to the largest: `cmd_make_mipmaps` makes the others.
+
+With `depth`, it's a block instead of an image: a "3D texture" of that many images, one behind the other, such as for smoke or clouds.
+Shaders read it with `sample_volume`. You can't draw to one: give it `pixels`, or fill it with `cmd_copy_to_texture`.
 */
 Texture_Desc :: struct {
 	size:    [2]int,
+	depth:   int, // how many images. 0 is a normal texture
 	format:  Format,
 	pixels:  []byte,
 	mipmaps: int, // including the full size, so 0 and 1 are the same
@@ -352,16 +356,18 @@ texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture
 	assert(desc.size.x > 0 && desc.size.y > 0, "texture size must be positive")
 	assert(desc.format != .Unknown, "texture needs a format")
 	assert(desc.format != .BC1_Srgb || .Compressed_Textures in device.features, "compressed textures need the feature .Compressed_Textures")
-	assert(desc.mipmaps <= 1 || max(desc.size.x, desc.size.y) >> uint(desc.mipmaps - 1) > 0, "too many mipmaps for this size")
+	assert(desc.mipmaps <= 1 || max(desc.size.x, desc.size.y, desc.depth) >> uint(desc.mipmaps - 1) > 0, "too many mipmaps for this size")
+	assert(desc.depth == 0 || (desc.format != .BC1_Srgb && desc.format != .D32_Float), "this format cannot have a depth")
 	if desc.pixels == nil {
 		assert(desc.format != .BC1_Srgb, "cannot draw to a compressed texture")
 		assert(desc.mipmaps <= 1 || desc.format != .D32_Float, "depth textures cannot have mipmaps")
 	} else {
 		assert(desc.format != .D32_Float, "depth textures cannot be created with contents")
-		expected, size := 0, desc.size
+		expected, size, depth := 0, desc.size, max(desc.depth, 1)
 		for _ in 0..<max(desc.mipmaps, 1) {
-			expected += image_bytes(desc.format, size)
+			expected += image_bytes(desc.format, size) * depth
 			size      = mipmap_size(size)
+			depth     = max(depth / 2, 1)
 		}
 		assert(len(desc.pixels) == expected, "wrong amount of pixels for this size and format")
 	}
@@ -467,7 +473,16 @@ cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to
 	_cmd_copy_buffer(cmd, from, from_offset, to, to_offset, size)
 }
 
-// Makes the smaller versions of a target, from what was drawn to it. Not while rendering.
+/*
+Fills a texture with pixels from a buffer, such as those that a compute shader made. They are arranged as in `Texture_Desc.pixels`,
+but only the full size: `cmd_make_mipmaps` makes the others. Only for textures without `pixels`. Not while rendering.
+*/
+cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Texture) {
+	assert(!cmd.is_rendering, "cannot copy between cmd_begin_rendering and cmd_end_rendering")
+	_cmd_copy_to_texture(cmd, from, from_offset, to)
+}
+
+// Makes the smaller versions of a target, from what was drawn or copied to it. Not while rendering.
 cmd_make_mipmaps :: proc(cmd: ^Command_Buffer, texture: Texture) {
 	assert(!cmd.is_rendering, "cannot make mipmaps between cmd_begin_rendering and cmd_end_rendering")
 	_cmd_make_mipmaps(cmd, texture)

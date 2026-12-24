@@ -579,9 +579,9 @@ _target_barrier :: proc(cmd: ^Command_Buffer, target: Texture, layout: vk.ImageL
 @(private)
 _cmd_make_mipmaps :: proc(cmd: ^Command_Buffer, texture: Texture) {
 	t := _get_texture(&cmd.device.backend, texture)
-	assert(t.target != 0 && t.layout == .SHADER_READ_ONLY_OPTIMAL, "draw to it first, and it must have mipmaps")
+	assert(t.mipmaps > 1 && t.layout == .SHADER_READ_ONLY_OPTIMAL, "draw or copy to it first, and it must have mipmaps")
 
-	size := t.size
+	size, depth := t.size, t.depth
 	for mipmap in 1..<t.mipmaps {
 		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
 			srcStageMask     = _SHADERS if mipmap == 1 else {.BLIT},
@@ -602,14 +602,14 @@ _cmd_make_mipmaps :: proc(cmd: ^Command_Buffer, texture: Texture) {
 			image            = t.image,
 			subresourceRange = _mipmaps(mipmap, 1),
 		})
-		half := mipmap_size(size)
+		half, half_depth := mipmap_size(size), max(depth / 2, 1)
 		vk.CmdBlitImage(cmd.backend.buffer, t.image, .TRANSFER_SRC_OPTIMAL, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.ImageBlit{
 			srcSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap - 1), layerCount = 1},
-			srcOffsets     = {{}, {i32(size.x), i32(size.y), 1}},
+			srcOffsets     = {{}, {i32(size.x), i32(size.y), i32(depth)}},
 			dstSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap), layerCount = 1},
-			dstOffsets     = {{}, {i32(half.x), i32(half.y), 1}},
+			dstOffsets     = {{}, {i32(half.x), i32(half.y), i32(half_depth)}},
 		}, .LINEAR)
-		size = half
+		size, depth = half, half_depth
 	}
 	finish :: proc(cmd: ^Command_Buffer, t: ^_Texture, layout: vk.ImageLayout, first, count: int) {
 		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
@@ -691,6 +691,41 @@ _cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, t
 		dstStageMask  = _SHADERS + {.INDEX_INPUT},
 		dstAccessMask = {.SHADER_READ, .INDEX_READ},
 	})
+}
+
+@(private)
+_cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Texture) {
+	d := &cmd.device.backend
+	source, t := _get_buffer(d, from), _get_texture(d, to)
+	assert(t.readable && !t.is_depth, "cannot copy to this texture")
+	assert(from_offset >= 0 && from_offset + image_bytes(t.format, t.size) * t.depth <= source.size, "copy outside of a buffer")
+
+	_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
+		srcStageMask     = _SHADERS + {.COLOR_ATTACHMENT_OUTPUT},
+		srcAccessMask    = {.COLOR_ATTACHMENT_WRITE},
+		dstStageMask     = {.COPY},
+		dstAccessMask    = {.TRANSFER_WRITE},
+		oldLayout        = .UNDEFINED, // nothing in it has to stay
+		newLayout        = .TRANSFER_DST_OPTIMAL,
+		image            = t.image,
+		subresourceRange = _mipmaps(0, t.mipmaps),
+	})
+	vk.CmdCopyBufferToImage(cmd.backend.buffer, source.buffer, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
+		bufferOffset     = vk.DeviceSize(from_offset),
+		imageSubresource = {aspectMask = {.COLOR}, layerCount = 1},
+		imageExtent      = {u32(t.size.x), u32(t.size.y), u32(t.depth)},
+	})
+	_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
+		srcStageMask     = {.COPY},
+		srcAccessMask    = {.TRANSFER_WRITE},
+		dstStageMask     = _SHADERS,
+		dstAccessMask    = {.SHADER_SAMPLED_READ},
+		oldLayout        = .TRANSFER_DST_OPTIMAL,
+		newLayout        = .SHADER_READ_ONLY_OPTIMAL,
+		image            = t.image,
+		subresourceRange = _mipmaps(0, t.mipmaps),
+	})
+	t.layout = .SHADER_READ_ONLY_OPTIMAL
 }
 
 // All stages that run shaders, for barriers.

@@ -77,12 +77,21 @@ _bindless_create :: proc(d: ^_Device, features: Features) -> Error {
 			stageFlags         = _SHADER_STAGES,
 			pImmutableSamplers = &b.shadow,
 		},
+		{
+			// 3D textures are another type for shaders, so they can't be in the first array. Their places in this one are the same
+			// as they would be there, which leaves holes in both. That costs nothing.
+			binding         = 3,
+			descriptorType  = .SAMPLED_IMAGE,
+			descriptorCount = MAX_TEXTURES,
+			stageFlags      = _SHADER_STAGES,
+		},
 	}
 	// Not every place in the array has a texture, and we can fill free places while the GPU uses others.
 	flags := [len(bindings)]vk.DescriptorBindingFlags{
 		{.PARTIALLY_BOUND, .UPDATE_AFTER_BIND, .UPDATE_UNUSED_WHILE_PENDING},
 		{},
 		{},
+		{.PARTIALLY_BOUND, .UPDATE_AFTER_BIND, .UPDATE_UNUSED_WHILE_PENDING},
 	}
 	_check(vk.CreateDescriptorSetLayout(d.logical, &vk.DescriptorSetLayoutCreateInfo{
 		sType        = .DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -97,7 +106,7 @@ _bindless_create :: proc(d: ^_Device, features: Features) -> Error {
 	}, nil, &b.layout)) or_return
 
 	sizes := [?]vk.DescriptorPoolSize{
-		{type = .SAMPLED_IMAGE, descriptorCount = MAX_TEXTURES},
+		{type = .SAMPLED_IMAGE, descriptorCount = MAX_TEXTURES * 2},
 		{type = .SAMPLER,       descriptorCount = len(Sampler) + 1},
 	}
 	_check(vk.CreateDescriptorPool(d.logical, &vk.DescriptorPoolCreateInfo{
@@ -127,11 +136,11 @@ _bindless_destroy :: proc(d: ^_Device) {
 }
 
 @(private)
-_bindless_write :: proc(d: ^_Device, index: u32, view: vk.ImageView) {
+_bindless_write :: proc(d: ^_Device, index: u32, view: vk.ImageView, is_volume: bool) {
 	vk.UpdateDescriptorSets(d.logical, 1, &vk.WriteDescriptorSet{
 		sType           = .WRITE_DESCRIPTOR_SET,
 		dstSet          = d.bindless.set,
-		dstBinding      = 0,
+		dstBinding      = 3 if is_volume else 0,
 		dstArrayElement = index,
 		descriptorCount = 1,
 		descriptorType  = .SAMPLED_IMAGE,

@@ -43,6 +43,8 @@ _Texture :: struct {
 	view:     vk.ImageView, // how to interpret the image; most of Vulkan wants this rather than the image
 	target:   vk.ImageView, // only the largest mipmap, to draw to. Zero if there is only one.
 	size:     [2]int,
+	depth:    int, // at least 1
+	format:   Format,
 	mipmaps:  int,
 }
 
@@ -160,6 +162,8 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		readable = true,
 		is_depth = desc.format == .D32_Float,
 		size     = desc.size,
+		depth    = max(desc.depth, 1),
+		format   = desc.format,
 		mipmaps  = max(desc.mipmaps, 1),
 	}
 	defer if err != nil { _texture_free(d, &t) }
@@ -168,15 +172,16 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 	switch {
 	case desc.pixels != nil: usage += {.TRANSFER_DST}
 	case t.is_depth:         usage += {.DEPTH_STENCIL_ATTACHMENT}
-	case t.mipmaps == 1:     usage += {.COLOR_ATTACHMENT}
+	case desc.depth > 0:     usage += {.TRANSFER_SRC, .TRANSFER_DST}
+	case t.mipmaps == 1:     usage += {.COLOR_ATTACHMENT, .TRANSFER_DST}
 	case:                    usage += {.COLOR_ATTACHMENT, .TRANSFER_SRC, .TRANSFER_DST} // see _cmd_make_mipmaps
 	}
 
 	_check(vk.CreateImage(d.logical, &vk.ImageCreateInfo{
 		sType       = .IMAGE_CREATE_INFO,
-		imageType   = .D2,
+		imageType   = .D3 if desc.depth > 0 else .D2,
 		format      = _FORMATS[desc.format],
-		extent      = {u32(desc.size.x), u32(desc.size.y), 1},
+		extent      = {u32(desc.size.x), u32(desc.size.y), u32(t.depth)},
 		mipLevels   = u32(t.mipmaps),
 		arrayLayers = 1,
 		samples     = {._1},
@@ -197,8 +202,8 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 	}, nil, &t.memory)) or_return
 	_check(vk.BindImageMemory(d.logical, t.image, t.memory, 0)) or_return
 
-	t.view = _view_create(d, t.image, desc.format, _mipmaps(0, t.mipmaps, t.is_depth)) or_return
-	if desc.pixels == nil && t.mipmaps > 1 {
+	t.view = _view_create(d, t.image, desc.format, _mipmaps(0, t.mipmaps, t.is_depth), .D3 if desc.depth > 0 else .D2) or_return
+	if desc.pixels == nil && t.mipmaps > 1 && desc.depth == 0 {
 		t.target = _view_create(d, t.image, desc.format, _mipmaps(0, 1)) or_return
 	}
 	if desc.pixels != nil {
@@ -209,16 +214,16 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 	if handle, ok = hm.add(&d.textures, t); !ok {
 		return {}, .Out_Of_Handles
 	}
-	_bindless_write(d, u32(handle.idx), t.view)
+	_bindless_write(d, u32(handle.idx), t.view, desc.depth > 0)
 	return handle, nil
 }
 
 @(private)
-_view_create :: proc(d: ^_Device, image: vk.Image, format: Format, range: vk.ImageSubresourceRange) -> (view: vk.ImageView, err: Error) {
+_view_create :: proc(d: ^_Device, image: vk.Image, format: Format, range: vk.ImageSubresourceRange, type := vk.ImageViewType.D2) -> (view: vk.ImageView, err: Error) {
 	err = _check(vk.CreateImageView(d.logical, &vk.ImageViewCreateInfo{
 		sType            = .IMAGE_VIEW_CREATE_INFO,
 		image            = image,
-		viewType         = .D2,
+		viewType         = type,
 		format           = _FORMATS[format],
 		subresourceRange = range,
 	}, nil, &view))
@@ -251,15 +256,16 @@ _upload_pixels :: proc(device: ^Device, t: _Texture, desc: Texture_Desc) -> Erro
 		image            = t.image,
 		subresourceRange = _mipmaps(0, t.mipmaps),
 	})
-	offset, size := 0, desc.size
+	offset, size, depth := 0, desc.size, t.depth
 	for mipmap in 0..<t.mipmaps {
 		vk.CmdCopyBufferToImage(cmd, _get_buffer(d, staging).buffer, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
 			bufferOffset     = vk.DeviceSize(offset),
 			imageSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap), layerCount = 1},
-			imageExtent      = {u32(size.x), u32(size.y), 1},
+			imageExtent      = {u32(size.x), u32(size.y), u32(depth)},
 		})
-		offset += image_bytes(desc.format, size)
+		offset += image_bytes(desc.format, size) * depth
 		size    = mipmap_size(size)
+		depth   = max(depth / 2, 1)
 	}
 	_image_barrier(cmd, vk.ImageMemoryBarrier2{
 		srcStageMask     = {.COPY},

@@ -19,6 +19,7 @@ public enum Sampler : uint {
 [[vk::binding(0, 0)]] Texture2D<float4> textures[];
 [[vk::binding(1, 0)]] SamplerState      samplers[4];
 [[vk::binding(2, 0)]] SamplerComparisonState shadow_sampler;
+[[vk::binding(3, 0)]] Texture3D<float4> volumes[]; // those with a depth
 
 // GPUs run many pixels at once and assume they all read the same texture. NonUniformResourceIndex
 // says that they may not.
@@ -34,6 +35,11 @@ public float4 sample_texture_mipmap(uint texture, Sampler sampler, float2 uv, fl
 // For inside of an `if`: there the GPU can't compare with the neighboring pixels. `dx` and `dy` are ddx(uv) and ddy(uv), from outside.
 public float4 sample_texture_gradient(uint texture, Sampler sampler, float2 uv, float2 dx, float2 dy) {
 	return textures[NonUniformResourceIndex(texture)].SampleGrad(samplers[uint(sampler)], uv, dx, dy);
+}
+
+// For textures with a `depth`: `place` goes from 0 to 1 in all three directions.
+public float4 sample_volume(uint texture, Sampler sampler, float3 place, float mipmap) {
+	return volumes[NonUniformResourceIndex(texture)].SampleLevel(samplers[uint(sampler)], place, mipmap);
 }
 
 /*
