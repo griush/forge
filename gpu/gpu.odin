@@ -37,7 +37,7 @@ MAX_TIMINGS       :: 32
 Error :: enum {
 	None,
 	Backend_Unavailable, // no Vulkan driver installed, or too old
-	No_Suitable_Device,  // no GPU has all the features we require
+	No_Suitable_Device,  // no GPU has everything that this package and the game require
 	Unsupported_Window,  // the GPU cannot draw to this window
 	Invalid_Shader,
 	Out_Of_Memory,
@@ -59,7 +59,8 @@ Texture  :: distinct hm.Handle32
 Address :: distinct u64
 
 Device :: struct {
-	name:      string, // of the graphics card
+	name:      string,   // of the graphics card
+	features:  Features, // those you asked for and the card has
 	allocator: runtime.Allocator,
 	backend:   _Device,
 }
@@ -96,8 +97,21 @@ Frame :: struct {
 	index:  int,     // 0 ..< FRAMES_IN_FLIGHT
 }
 
+/*
+What not every graphics card can do, and not every game needs. Ask for it in `Device_Desc`, or you can't use it.
+
+The rest of this package needs Vulkan 1.3, pointers in shaders and bindless textures, so all of that is always required.
+*/
+Feature :: enum {
+	Compressed_Textures, // the BC formats. Cards for desktops have them, those of phones usually don't.
+	Sharp_Textures,      // Sampler.Sharp_Repeat. Without this, it does the same as Linear_Repeat.
+}
+Features :: bit_set[Feature]
+
 Device_Desc :: struct {
 	app_name:   string,
+	required:   Features, // cards without all of these are not used
+	optional:   Features, // nice to have: look in `Device.features` for which ones you got
 	// Checks every call for mistakes and logs them. Slow, and needs the Vulkan validation layers.
 	validation: bool,
 }
@@ -211,7 +225,7 @@ Sampler :: enum u32 {
 	Nearest_Clamp, // the closest pixel, and the ones at the edge continue forever
 	Linear_Clamp,  // a mix of the 4 closest pixels
 	Linear_Repeat, // the texture repeats itself forever
-	Sharp_Repeat,  // the same, but not blurry at a shallow angle, like a road in the distance ("anisotropic"). Slower.
+	Sharp_Repeat,  // the same, but not blurry at a shallow angle, like a road in the distance ("anisotropic"). Slower, and needs .Sharp_Textures.
 }
 // There is one more, only for `sample_shadow` in bindless.slang.
 
@@ -329,6 +343,7 @@ buffer_address :: proc(device: ^Device, buffer: Buffer) -> Address {
 texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture, err: Error) {
 	assert(desc.size.x > 0 && desc.size.y > 0, "texture size must be positive")
 	assert(desc.format != .Unknown, "texture needs a format")
+	assert(desc.format != .BC1_Srgb || .Compressed_Textures in device.features, "compressed textures need the feature .Compressed_Textures")
 	assert(desc.mipmaps <= 1 || max(desc.size.x, desc.size.y) >> uint(desc.mipmaps - 1) > 0, "too many mipmaps for this size")
 	if desc.pixels == nil {
 		assert(desc.format != .BC1_Srgb, "cannot draw to a compressed texture")

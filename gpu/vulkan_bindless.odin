@@ -25,7 +25,7 @@ _Bindless :: struct {
 }
 
 @(private)
-_bindless_create :: proc(d: ^_Device) -> Error {
+_bindless_create :: proc(d: ^_Device, features: Features) -> Error {
 	b := &d.bindless
 
 	for &sampler, kind in b.samplers {
@@ -39,7 +39,7 @@ _bindless_create :: proc(d: ^_Device) -> Error {
 			addressModeU = address,
 			addressModeV = address,
 			addressModeW = address,
-			anisotropyEnable = kind == .Sharp_Repeat,
+			anisotropyEnable = kind == .Sharp_Repeat && .Sharp_Textures in features,
 			maxAnisotropy    = 8,
 			maxLod       = vk.LOD_CLAMP_NONE,
 		}, nil, &sampler)) or_return

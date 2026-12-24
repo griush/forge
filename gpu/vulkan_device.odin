@@ -51,10 +51,10 @@ _device_create :: proc(device: ^Device, desc: Device_Desc) -> Error {
 	device.backend.ctx = context
 	_load_vulkan(device)           or_return
 	_create_instance(device, desc) or_return
-	_choose_physical(device)       or_return
+	_choose_physical(device, desc.required, desc.optional) or_return
 	_create_logical(device)        or_return
 
-	_bindless_create(&device.backend) or_return
+	_bindless_create(&device.backend, device.features) or_return
 
 	push_constants := vk.PushConstantRange{
 		stageFlags = _SHADER_STAGES,
@@ -206,7 +206,7 @@ _create_instance :: proc(device: ^Device, desc: Device_Desc) -> Error {
 }
 
 @(private="file")
-_choose_physical :: proc(device: ^Device) -> Error {
+_choose_physical :: proc(device: ^Device, required, optional: Features) -> Error {
 	d := &device.backend
 
 	count: u32
@@ -220,26 +220,34 @@ _choose_physical :: proc(device: ^Device) -> Error {
 		properties: vk.PhysicalDeviceProperties
 		vk.GetPhysicalDeviceProperties(physical, &properties)
 
-		queue_family, suitable := _check_physical(physical, properties)
+		name := cstring(&properties.deviceName[0])
+		queue_family, supported, suitable := _check_physical(physical, properties)
 		if !suitable {
-			log.infof("Ignoring graphics card without the required features: %s", cstring(&properties.deviceName[0]))
+			log.infof("Ignoring graphics card without the Vulkan 1.3 features that Forge needs: %s", name)
+			continue
+		}
+		if missing := required - supported; missing != {} {
+			log.infof("Ignoring graphics card without %v, which the game needs: %s", missing, name)
 			continue
 		}
 
+		// The type of card matters most, and then how many of the optional features it has.
 		score := 1
 		#partial switch properties.deviceType {
 		case .DISCRETE_GPU:   score = 3
 		case .INTEGRATED_GPU: score = 2
 		}
+		score = score * (len(Feature) + 1) + card(optional & supported)
 		if score > best_score {
 			best_score      = score
 			best_properties = properties
 			d.physical      = physical
 			d.queue_family  = queue_family
+			device.features = (required | optional) & supported
 		}
 	}
 	if best_score == 0 {
-		log.error("No graphics card supports the Vulkan 1.3 features we need")
+		log.error("No graphics card has all the features we need")
 		return .No_Suitable_Device
 	}
 
@@ -258,7 +266,7 @@ _choose_physical :: proc(device: ^Device) -> Error {
 }
 
 @(private="file")
-_check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDeviceProperties) -> (queue_family: u32, ok: bool) {
+_check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDeviceProperties) -> (queue_family: u32, supported: Features, ok: bool) {
 	if properties.apiVersion < vk.API_VERSION_1_3 {
 		return
 	}
@@ -271,9 +279,11 @@ _check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDevi
 	   !features.v12.descriptorBindingPartiallyBound || !features.v12.descriptorBindingSampledImageUpdateAfterBind ||
 	   !features.v12.descriptorBindingUpdateUnusedWhilePending ||
 	   !features.v13.dynamicRendering || !features.v13.synchronization2 ||
-	   !features.base.features.shaderInt64 || !features.base.features.textureCompressionBC || !features.base.features.samplerAnisotropy {
+	   !features.base.features.shaderInt64 {
 		return
 	}
+	if features.base.features.textureCompressionBC { supported += {.Compressed_Textures} }
+	if features.base.features.samplerAnisotropy    { supported += {.Sharp_Textures} }
 
 	count: u32
 	if vk.EnumerateDeviceExtensionProperties(physical, nil, &count, nil) != .SUCCESS { return }
@@ -290,7 +300,7 @@ _check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDevi
 	vk.GetPhysicalDeviceQueueFamilyProperties(physical, &count, raw_data(families))
 	for family, i in families {
 		if .GRAPHICS in family.queueFlags && .COMPUTE in family.queueFlags {
-			return u32(i), true
+			return u32(i), supported, true
 		}
 	}
 	return
@@ -303,8 +313,8 @@ _create_logical :: proc(device: ^Device) -> Error {
 	features: _Features
 	_features_chain(&features)
 	features.base.features.shaderInt64 = true // for doing arithmetic on GPU pointers
-	features.base.features.textureCompressionBC = true // BC1. Every desktop graphics card has it.
-	features.base.features.samplerAnisotropy = true // .Sharp_Repeat
+	features.base.features.textureCompressionBC = .Compressed_Textures in device.features
+	features.base.features.samplerAnisotropy    = .Sharp_Textures in device.features
 	features.v12.bufferDeviceAddress   = true // GPU pointers
 	features.v12.timelineSemaphore     = true // see _Swapchain.timeline
 	features.v12.scalarBlockLayout     = true // structs have the same layout in shaders and in Odin
