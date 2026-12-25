@@ -704,7 +704,7 @@ _cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, t
 }
 
 @(private)
-_cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Texture, corner, size: [2]int) {
+_cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Texture, corner, size: [2]int, all_mipmaps: bool) {
 	d := &cmd.device.backend
 	source, t := _get_buffer(d, from), _get_texture(d, to)
 	assert(t.readable && !t.is_depth, "cannot copy to this texture")
@@ -713,7 +713,14 @@ _cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: in
 	assert(!is_part || t.depth == 1, "cannot copy to a part of a texture with a depth")
 	assert(corner.x >= 0 && corner.y >= 0 && corner.x + size.x <= t.size.x && corner.y + size.y <= t.size.y, "copy outside of a texture")
 	assert(!is_compressed(t.format) || (corner % 4 == {} && (!is_part || size % 4 == {})), "copy of a part of a compressed block")
-	assert(from_offset >= 0 && from_offset + image_bytes(t.format, size) * t.depth <= source.size, "copy outside of a buffer")
+	assert(!is_part || !all_mipmaps, "a part of a texture can only be copied to its full size")
+	needed, mipmap, depth := 0, size, t.depth
+	for _ in 0..<(t.mipmaps if all_mipmaps else 1) {
+		needed += image_bytes(t.format, mipmap) * depth
+		mipmap  = mipmap_size(mipmap)
+		depth   = max(depth / 2, 1)
+	}
+	assert(from_offset >= 0 && from_offset + needed <= source.size, "copy outside of a buffer")
 
 	_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
 		srcStageMask     = _SHADERS + {.COLOR_ATTACHMENT_OUTPUT},
@@ -725,12 +732,16 @@ _cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: in
 		image            = t.image,
 		subresourceRange = _mipmaps(0, t.mipmaps),
 	})
-	vk.CmdCopyBufferToImage(cmd.backend.buffer, source.buffer, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
-		bufferOffset     = vk.DeviceSize(from_offset),
-		imageSubresource = {aspectMask = {.COLOR}, layerCount = 1},
-		imageOffset      = {i32(corner.x), i32(corner.y), 0},
-		imageExtent      = {u32(size.x), u32(size.y), u32(t.depth)},
-	})
+	if all_mipmaps {
+		_copy_mipmaps(cmd.backend.buffer, source.buffer, from_offset, t^)
+	} else {
+		vk.CmdCopyBufferToImage(cmd.backend.buffer, source.buffer, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
+			bufferOffset     = vk.DeviceSize(from_offset),
+			imageSubresource = {aspectMask = {.COLOR}, layerCount = 1},
+			imageOffset      = {i32(corner.x), i32(corner.y), 0},
+			imageExtent      = {u32(size.x), u32(size.y), u32(t.depth)},
+		})
+	}
 	_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
 		srcStageMask     = {.COPY},
 		srcAccessMask    = {.TRANSFER_WRITE},

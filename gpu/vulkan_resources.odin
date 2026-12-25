@@ -257,17 +257,7 @@ _upload_pixels :: proc(device: ^Device, t: _Texture, desc: Texture_Desc) -> Erro
 		image            = t.image,
 		subresourceRange = _mipmaps(0, t.mipmaps),
 	})
-	offset, size, depth := 0, desc.size, t.depth
-	for mipmap in 0..<t.mipmaps {
-		vk.CmdCopyBufferToImage(cmd, _get_buffer(d, staging).buffer, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
-			bufferOffset     = vk.DeviceSize(offset),
-			imageSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap), layerCount = 1},
-			imageExtent      = {u32(size.x), u32(size.y), u32(depth)},
-		})
-		offset += image_bytes(desc.format, size) * depth
-		size    = mipmap_size(size)
-		depth   = max(depth / 2, 1)
-	}
+	_copy_mipmaps(cmd, _get_buffer(d, staging).buffer, 0, t)
 	_image_barrier(cmd, vk.ImageMemoryBarrier2{
 		srcStageMask     = {.COPY},
 		srcAccessMask    = {.TRANSFER_WRITE},
@@ -288,8 +278,23 @@ _upload_pixels :: proc(device: ^Device, t: _Texture, desc: Texture_Desc) -> Erro
 			commandBuffer = cmd,
 		},
 	}, 0)) or_return
-	// TODO: this stalls everything. Terrain needs uploads that happen while we keep drawing.
 	return _check(vk.QueueWaitIdle(d.queue))
+}
+
+// All of them, from the largest, one after the other in the buffer.
+@(private)
+_copy_mipmaps :: proc(cmd: vk.CommandBuffer, from: vk.Buffer, from_offset: int, t: _Texture) {
+	offset, size, depth := from_offset, t.size, t.depth
+	for mipmap in 0..<t.mipmaps {
+		vk.CmdCopyBufferToImage(cmd, from, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
+			bufferOffset     = vk.DeviceSize(offset),
+			imageSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap), layerCount = 1},
+			imageExtent      = {u32(size.x), u32(size.y), u32(depth)},
+		})
+		offset += image_bytes(t.format, size) * depth
+		size    = mipmap_size(size)
+		depth   = max(depth / 2, 1)
+	}
 }
 
 @(private)

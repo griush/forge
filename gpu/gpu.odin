@@ -353,7 +353,7 @@ buffer_address :: proc(device: ^Device, buffer: Buffer) -> Address {
 	return _buffer_address(device, buffer)
 }
 
-// Waits until the GPU has the pixels, so this is for loading and not for every frame.
+// With `pixels`, it waits until the GPU has them. To load something while you keep drawing, use `cmd_copy_to_texture` instead.
 @(require_results)
 texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture, err: Error) {
 	assert(desc.size.x > 0 && desc.size.y > 0, "texture size must be positive")
@@ -487,13 +487,14 @@ cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to
 
 /*
 Fills a texture with pixels from a buffer, such as those that a compute shader made. They are arranged as in `Texture_Desc.pixels`,
-but only the full size: `cmd_make_mipmaps` makes the others. Only for textures without `pixels`. Not while rendering.
+but only the full size: `cmd_make_mipmaps` makes the others. Or with `all_mipmaps`, they are in the buffer too. Only for textures without
+`pixels`. Not while rendering.
 
 With `size`, it only replaces that part of it, from `corner`. In compressed textures, parts must consist of whole blocks of 4 x 4 pixels.
 */
-cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Texture, corner := [2]int{}, size := [2]int{}) {
+cmd_copy_to_texture :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Texture, corner := [2]int{}, size := [2]int{}, all_mipmaps := false) {
 	assert(!cmd.is_rendering, "cannot copy between cmd_begin_rendering and cmd_end_rendering")
-	_cmd_copy_to_texture(cmd, from, from_offset, to, corner, size)
+	_cmd_copy_to_texture(cmd, from, from_offset, to, corner, size, all_mipmaps)
 }
 
 // Makes the smaller versions of a target, from what was drawn or copied to it. Not while rendering.
