@@ -193,7 +193,8 @@ slider :: proc(ui: ^State, name: string, value: ^f64, low, high: f64, format := 
 	mu.push_id(&ui.ctx, uintptr(value))
 	defer mu.pop_id(&ui.ctx)
 
-	ui.slider_value = f32(value^ * scale)
+	// microui moves values from outside into the range, and calls that a change. But only the user may change it.
+	ui.slider_value = clamp(f32(value^ * scale), f32(low), f32(high))
 	result = mu.slider(&ui.ctx, &ui.slider_value, f32(low), f32(high), 0, format)
 	if .CHANGE in result {
 		value^ = f64(ui.slider_value) / scale // only then, or it would lose precision just by being shown
