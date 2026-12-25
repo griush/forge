@@ -350,12 +350,19 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 		blends[i]  = {
 			// Alpha: color = new * new.alpha + old * (1 - new.alpha)
 			// Add:   color = new + old
+			// Multiply is below.
 			blendEnable         = desc.blend != .None,
 			srcColorBlendFactor = .ONE if desc.blend == .Add else .SRC_ALPHA,
 			dstColorBlendFactor = .ONE if desc.blend == .Add else .ONE_MINUS_SRC_ALPHA,
 			srcAlphaBlendFactor = .ONE,
 			dstAlphaBlendFactor = .ONE_MINUS_SRC_ALPHA,
 			colorWriteMask      = {.R, .G, .B, .A},
+		}
+		if desc.blend == .Multiply {
+			blends[i].srcColorBlendFactor = .ZERO
+			blends[i].dstColorBlendFactor = .SRC_COLOR
+			blends[i].srcAlphaBlendFactor = .ZERO
+			blends[i].dstAlphaBlendFactor = .ONE
 		}
 	}
 

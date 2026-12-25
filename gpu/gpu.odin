@@ -174,9 +174,10 @@ Pipeline_Desc :: struct {
 }
 
 Blend :: enum {
-	None,  // replace what is there
-	Alpha, // mix with what is there: the color's alpha is how opaque it is
-	Add,   // add to what is there, like light
+	None,     // replace what is there
+	Alpha,    // mix with what is there: the color's alpha is how opaque it is
+	Add,      // add to what is there, like light
+	Multiply, // what is there times the new color, like dark glass. The alpha that is there stays.
 }
 
 Compare_Op :: enum {
