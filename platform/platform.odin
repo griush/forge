@@ -10,6 +10,7 @@ A backend is one or more files implementing these private procs and types:
 	_poll_events                                 calls _push_event for everything that happened
 	_poll_devices                                calls _device_connect, and fills in the state
 	_mouse_set_captured
+	_window_keep_screen_on
 	_clipboard, _clipboard_set
 	_native_window                               raw OS handles, for whoever draws in the window
 
@@ -44,6 +45,7 @@ Window :: struct {
 	mouse_position:   [2]f64, // logical units (not pixels) from the top left corner
 	mouse_delta:      [2]f64, // movement during the last poll, x goes right and y goes *down*
 	mouse_captured:   bool,
+	screen_kept_on:   bool,
 	scroll_delta:     [2]f64, // scrolling during the last poll
 
 	events:           [dynamic]Event,
@@ -199,6 +201,7 @@ window_create :: proc(title: string, size: [2]int, allocator := context.allocato
 
 window_destroy :: proc(window: ^Window) {
 	if window == nil { return }
+	window_keep_screen_on(window, false)
 	_window_destroy(window)
 	delete(window.events)
 	free(window, window.allocator)
@@ -264,6 +267,19 @@ mouse_set_captured :: proc(window: ^Window, captured: bool) {
 	_mouse_set_captured(window, captured)
 	window.mouse_captured  = captured
 	window.has_mouse_moved = false // the position may jump, which is not a movement
+}
+
+/*
+While `on`, the computer doesn't lock, turn off the screen or go to sleep because nobody uses it. The OS only notices the keyboard and the
+mouse, so games need this for people who play with a joystick, or just watch. Turn it off in pauses, as people may walk away then.
+
+You can call it in every frame. On Linux it needs Wayland, and a desktop with the protocol "idle-inhibit". There it only counts while the
+window is visible.
+*/
+window_keep_screen_on :: proc(window: ^Window, on: bool) {
+	if window.screen_kept_on == on { return }
+	window.screen_kept_on = on
+	_window_keep_screen_on(window, on)
 }
 
 // The text in the clipboard, or "" if there is none. Copy it if you need it for long: it's only valid

@@ -12,7 +12,8 @@ when FORGE_PLATFORM == "glfw" {
 
 @(private)
 _Window :: struct {
-	handle: glfw.WindowHandle,
+	handle:        glfw.WindowHandle,
+	screen_keeper: rawptr, // only for Wayland
 }
 
 @(private)
@@ -27,6 +28,7 @@ _init :: proc() -> Error {
 
 @(private)
 _shutdown :: proc() {
+	_shutdown_os()
 	glfw.Terminate()
 }
 

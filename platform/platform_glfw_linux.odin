@@ -15,4 +15,19 @@ _native_window :: proc(window: ^Window) -> Native_Window {
 	return nil
 }
 
+@(private)
+_window_keep_screen_on :: proc(window: ^Window, on: bool) {
+	wayland, is_wayland := _native_window(window).(Wayland_Window)
+	if !is_wayland { return }
+	if on {
+		window.backend.screen_keeper = _wayland_screen_keep(wayland)
+	} else {
+		_wayland_screen_free(wayland, window.backend.screen_keeper)
+		window.backend.screen_keeper = nil
+	}
+}
+
+@(private)
+_shutdown_os :: proc() { _wayland_screen_shutdown() }
+
 }
