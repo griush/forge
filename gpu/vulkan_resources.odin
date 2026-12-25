@@ -58,7 +58,7 @@ _buffer_create :: proc(device: ^Device, size: int, gpu_only: bool) -> (handle: B
 	_check(vk.CreateBuffer(d.logical, &vk.BufferCreateInfo{
 		sType = .BUFFER_CREATE_INFO,
 		size  = vk.DeviceSize(size),
-		usage = {.STORAGE_BUFFER, .SHADER_DEVICE_ADDRESS, .TRANSFER_SRC, .TRANSFER_DST, .INDEX_BUFFER},
+		usage = {.STORAGE_BUFFER, .SHADER_DEVICE_ADDRESS, .TRANSFER_SRC, .TRANSFER_DST, .INDEX_BUFFER, .INDIRECT_BUFFER},
 	}, nil, &b.buffer)) or_return
 
 	// A buffer starts without memory, and says which of the device's memory types it can live in.

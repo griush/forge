@@ -7,7 +7,10 @@ struct Quad {
 	float2 atlas_position; // pixels in the atlas
 	float2 atlas_size;
 	uint   color; // one byte each for red, green, blue and alpha
+	uint   texture; // NO_TEXTURE for the atlas
 };
+
+static const uint NO_TEXTURE = 0xffffffff;
 
 struct Constants {
 	Quad  *quads;
@@ -22,6 +25,7 @@ struct Varyings {
 	float4 position : SV_Position;
 	float2 uv       : UV;
 	float4 color    : COLOR;
+	nointerpolation uint texture : TEXTURE;
 };
 
 // Colors are chosen by how they look on a screen, but blending needs actual amounts of light.
@@ -47,11 +51,16 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.position = float4(position.x, -position.y, 0, 1);
 	output.uv       = (quad.atlas_position + corner * quad.atlas_size) / constants.atlas_size;
 	output.color    = float4(linear_from_srgb(color.rgb), color.a);
+	output.texture  = quad.texture;
 	return output;
 }
 
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
+	if (input.texture != NO_TEXTURE) {
+		float4 image = sample_texture(input.texture, Sampler.Linear_Clamp, input.uv);
+		return float4(image.rgb, max(image.a, input.color.a));
+	}
 	// The atlas only says how much of each pixel is covered by the letter.
 	float coverage = sample_texture(constants.atlas, Sampler.Nearest_Clamp, input.uv).r;
 	return float4(input.color.rgb, input.color.a * coverage);

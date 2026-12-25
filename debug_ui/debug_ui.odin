@@ -55,7 +55,12 @@ Quad :: struct {
 	atlas_position: [2]f32, // pixels in the atlas
 	atlas_size:     [2]f32,
 	color:          mu.Color,
+	texture:        u32, // instead of the atlas, see `image`. Then alpha is the least that every pixel has.
 }
+
+@(private) NO_TEXTURE :: max(u32)
+// microui can't draw images, but it has icons with numbers. From here on, those are textures.
+@(private) FIRST_TEXTURE :: 1000
 
 @(private)
 Constants :: struct {
@@ -145,6 +150,17 @@ value :: proc(ui: ^State, name, format: string, args: ..any) {
 	mu.label(&ui.ctx, name)
 	mu.label(&ui.ctx, fmt.tprintf(format, ..args))
 	mu.layout_row(&ui.ctx, {-1})
+}
+
+/*
+An image, in the next place of the current row and as large as fits there. `texture` is from gpu.texture_index. It must stay until the
+frame is drawn. Its alpha is ignored, unless it's `transparent`.
+*/
+image :: proc(ui: ^State, texture: u32, size: [2]int, transparent := false) {
+	rect  := mu.layout_next(&ui.ctx)
+	scale := min(f32(rect.w) / f32(size.x), f32(rect.h) / f32(size.y))
+	fits  := mu.Rect{rect.x, rect.y, i32(f32(size.x) * scale), i32(f32(size.y) * scale)}
+	mu.draw_icon(&ui.ctx, mu.Icon(FIRST_TEXTURE + texture), fits, {255, 255, 255, 0 if transparent else 255})
 }
 
 // A number as a bar that starts at 0. Unlike the other helpers, this takes one place in the current row.
@@ -255,6 +271,10 @@ draw :: proc(ui: ^State, frame: gpu.Frame) {
 		case ^mu.Command_Rect:
 			_push_quad(&batch, c.rect, mu.default_atlas[mu.DEFAULT_ATLAS_WHITE], c.color)
 		case ^mu.Command_Icon:
+			if int(c.id) >= FIRST_TEXTURE {
+				_push_quad(&batch, c.rect, {0, 0, mu.DEFAULT_ATLAS_WIDTH, mu.DEFAULT_ATLAS_HEIGHT}, c.color, u32(c.id) - FIRST_TEXTURE)
+				continue
+			}
 			icon := mu.default_atlas[int(c.id)]
 			x := c.rect.x + (c.rect.w - icon.w) / 2
 			y := c.rect.y + (c.rect.h - icon.h) / 2
@@ -288,7 +308,7 @@ Batch :: struct {
 }
 
 @(private)
-_push_quad :: proc(batch: ^Batch, rect, atlas: mu.Rect, color: mu.Color) {
+_push_quad :: proc(batch: ^Batch, rect, atlas: mu.Rect, color: mu.Color, texture: u32 = NO_TEXTURE) {
 	if batch.count == len(batch.quads) {
 		batch.overflowed = true
 		return
@@ -300,6 +320,7 @@ _push_quad :: proc(batch: ^Batch, rect, atlas: mu.Rect, color: mu.Color) {
 		atlas_position = {f32(atlas.x), f32(atlas.y)},
 		atlas_size     = {f32(atlas.w), f32(atlas.h)},
 		color          = color,
+		texture        = texture,
 	}
 	batch.count += 1
 }

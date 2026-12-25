@@ -548,6 +548,24 @@ cmd_draw_indexed :: proc(cmd: ^Command_Buffer, indices: Buffer, first, count: in
 	_cmd_draw_indexed(cmd, indices, first, count)
 }
 
+/*
+What a `cmd_draw_indexed` would get, in a buffer. So a compute shader can decide how much to draw, without the CPU ever knowing. The vertex
+shader runs for each index, and all of that `instance_count` times: SV_VulkanInstanceID says which of them it is.
+*/
+Indirect_Draw :: struct {
+	index_count, instance_count: u32,
+	first_index:                 u32,
+	vertex_offset:               i32, // added to each index
+	first_instance:              u32, // must be 0
+}
+
+// Draws an `Indirect_Draw`, which is at `offset` bytes in `commands`.
+cmd_draw_indexed_indirect :: proc(cmd: ^Command_Buffer, indices, commands: Buffer, offset: int) {
+	_assert_can_draw(cmd)
+	assert(offset % 4 == 0, "commands must start at a multiple of 4 bytes")
+	_cmd_draw_indexed_indirect(cmd, indices, commands, offset)
+}
+
 @(private="file")
 _assert_can_draw :: proc(cmd: ^Command_Buffer, loc := #caller_location) {
 	assert(cmd.is_rendering, "draw outside of cmd_begin_rendering and cmd_end_rendering", loc)

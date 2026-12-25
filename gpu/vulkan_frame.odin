@@ -638,15 +638,15 @@ _cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) -> (is_compu
 _cmd_dispatch :: proc(cmd: ^Command_Buffer, groups: [3]int) {
 	// Whoever still reads the buffers, also in the previous frame, has to finish before we overwrite them.
 	_memory_barrier(cmd.backend.buffer, {
-		srcStageMask = _SHADERS,
+		srcStageMask = _SHADERS + {.INDEX_INPUT, .DRAW_INDIRECT},
 		dstStageMask = {.COMPUTE_SHADER},
 	})
 	vk.CmdDispatch(cmd.backend.buffer, u32(groups.x), u32(groups.y), u32(groups.z))
 	_memory_barrier(cmd.backend.buffer, {
 		srcStageMask  = {.COMPUTE_SHADER},
 		srcAccessMask = {.SHADER_WRITE},
-		dstStageMask  = _SHADERS + {.INDEX_INPUT, .COPY},
-		dstAccessMask = {.SHADER_READ, .SHADER_WRITE, .INDEX_READ, .TRANSFER_READ},
+		dstStageMask  = _SHADERS + {.INDEX_INPUT, .DRAW_INDIRECT, .COPY},
+		dstAccessMask = {.SHADER_READ, .SHADER_WRITE, .INDEX_READ, .INDIRECT_COMMAND_READ, .TRANSFER_READ},
 	})
 }
 
@@ -675,6 +675,16 @@ _cmd_draw_indexed :: proc(cmd: ^Command_Buffer, indices: Buffer, first, count: i
 }
 
 @(private)
+_cmd_draw_indexed_indirect :: proc(cmd: ^Command_Buffer, indices, commands: Buffer, offset: int) {
+	#assert(size_of(Indirect_Draw) == size_of(vk.DrawIndexedIndirectCommand))
+	d    := &cmd.device.backend
+	from := _get_buffer(d, commands)
+	assert(offset >= 0 && offset + size_of(Indirect_Draw) <= from.size, "commands outside of the buffer")
+	vk.CmdBindIndexBuffer(cmd.backend.buffer, _get_buffer(d, indices).buffer, 0, .UINT32)
+	vk.CmdDrawIndexedIndirect(cmd.backend.buffer, from.buffer, vk.DeviceSize(offset), 1, size_of(Indirect_Draw))
+}
+
+@(private)
 _cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Buffer, to_offset: int, size: int) {
 	d := &cmd.device.backend
 	source, target := _get_buffer(d, from), _get_buffer(d, to)
@@ -688,8 +698,8 @@ _cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, t
 	_memory_barrier(cmd.backend.buffer, {
 		srcStageMask  = {.COPY},
 		srcAccessMask = {.TRANSFER_WRITE},
-		dstStageMask  = _SHADERS + {.INDEX_INPUT},
-		dstAccessMask = {.SHADER_READ, .INDEX_READ},
+		dstStageMask  = _SHADERS + {.INDEX_INPUT, .DRAW_INDIRECT},
+		dstAccessMask = {.SHADER_READ, .INDEX_READ, .INDIRECT_COMMAND_READ},
 	})
 }
 
