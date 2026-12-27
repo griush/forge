@@ -5,7 +5,7 @@ A lean game engine, written in Odin. It only has what almost every game needs. F
 - `platform`: windows, keyboard, mouse and joysticks, with GLFW
 - `gpu`: a thin layer over Vulkan 1.3
 - `input`: turns keys and joysticks into actions of the game, with a profile for each type of device
-- `debug_ui`: microui UI backned for creating debug menus and editors
+- `debug_ui`: microui UI backend for creating debug menus and editors
 - `debug_draw`: draw simple colored shapes to visualize information visually
 
 ## Use
