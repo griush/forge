@@ -7,6 +7,7 @@ import "base:runtime"
 import hm "core:container/handle_map"
 import "core:dynlib"
 import "core:log"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import vk "vendor:vulkan"
@@ -51,7 +52,7 @@ _device_create :: proc(device: ^Device, desc: Device_Desc) -> Error {
 	device.backend.ctx = context
 	_load_vulkan(device)           or_return
 	_create_instance(device, desc) or_return
-	_choose_physical(device, desc.required, desc.optional) or_return
+	_choose_physical(device, desc) or_return
 	_create_logical(device)        or_return
 
 	_bindless_create(&device.backend, device.features) or_return
@@ -203,8 +204,11 @@ _create_instance :: proc(device: ^Device, desc: Device_Desc) -> Error {
 }
 
 @(private="file")
-_choose_physical :: proc(device: ^Device, required, optional: Features) -> Error {
+_choose_physical :: proc(device: ^Device, desc: Device_Desc) -> Error {
 	d := &device.backend
+
+	wanted := strings.to_lower(os.get_env("FORGE_GPU_CARD", context.temp_allocator), context.temp_allocator)
+	usable := make([dynamic]string, context.temp_allocator)
 
 	best_score := 0
 	best_properties: vk.PhysicalDeviceProperties
@@ -218,29 +222,37 @@ _choose_physical :: proc(device: ^Device, required, optional: Features) -> Error
 			log.infof("Ignoring graphics card without the Vulkan 1.3 features that Forge needs: %s", name)
 			continue
 		}
-		if missing := required - supported; missing != {} {
+		if missing := desc.required - supported; missing != {} {
 			log.infof("Ignoring graphics card without %v, which the game needs: %s", missing, name)
 			continue
 		}
 
-		// The type of card matters most, and then how many of the optional features it has.
-		score := 1
+		append(&usable, strings.clone_from_cstring(name, context.temp_allocator))
+
+		if !strings.contains(strings.to_lower(string(name), context.temp_allocator), wanted) { continue }
+
+		// The type of card matters most, and then how many of the optional features it has. With the same score, the first one wins.
+		score := 1 // such as a driver that draws with the processor
 		#partial switch properties.deviceType {
-		case .DISCRETE_GPU:   score = 3
-		case .INTEGRATED_GPU: score = 2
+		case .DISCRETE_GPU:   score = 3 if desc.power == .Fast      else 2
+		case .INTEGRATED_GPU: score = 3 if desc.power == .Low_Power else 2
 		}
-		score = score * (len(Feature) + 1) + card(optional & supported)
+		score = score * (len(Feature) + 1) + card(desc.optional & supported)
 		if score > best_score {
 			best_score       = score
 			best_properties  = properties
 			d.physical       = physical
 			d.queue_family   = queues.index
 			d.timestamp_bits = queues.timestamp_bits
-			device.features  = (required | optional) & supported
+			device.features  = (desc.required | desc.optional) & supported
 		}
 	}
 	if best_score == 0 {
-		log.error("No graphics card has all the features we need")
+		if wanted != "" && len(usable) > 0 {
+			log.errorf("FORGE_GPU_CARD is %q, but the graphics cards that can run this are %q", wanted, usable[:])
+		} else {
+			log.error("No graphics card has all the features we need")
+		}
 		return .No_Suitable_Device
 	}
 

@@ -110,8 +110,21 @@ Feature :: enum {
 }
 Features :: bit_set[Feature]
 
+/*
+Which graphics card to use, if there are several. Many laptops have a fast one, and one inside of the processor that needs less power.
+
+Players can choose another with the environment variable FORGE_GPU_CARD: a part of its name, such as "intel".
+If that one can't run the game, there is no other: you get .No_Suitable_Device.
+*/
+Power_Preference :: enum {
+	System_Default, // the first one that the system lists, which may follow the settings of the player
+	Fast,           // for games that need a lot
+	Low_Power,      // for games that don't need much: the battery lasts longer
+}
+
 Device_Desc :: struct {
 	app_name:   string,
+	power:      Power_Preference,
 	required:   Features, // cards without all of these are not used
 	optional:   Features, // nice to have: look in `Device.features` for which ones you got
 	// Checks every call for mistakes and logs them. Slow, and needs the Vulkan validation layers.
