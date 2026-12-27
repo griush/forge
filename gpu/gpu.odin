@@ -21,6 +21,8 @@ package gpu
 import "base:runtime"
 import hm "core:container/handle_map"
 
+import "forge:platform"
+
 FORGE_GPU :: #config(FORGE_GPU, "vulkan")
 
 FRAMES_IN_FLIGHT :: 2
@@ -116,18 +118,8 @@ Device_Desc :: struct {
 	validation: bool,
 }
 
-// Raw OS window handles, as given by the platform layer in use. Neither has to know the other.
-Native_Window :: union {
-	Wayland_Window,
-	Xlib_Window,
-	Win32_Window,
-}
-Wayland_Window :: struct { display, surface: rawptr }
-Xlib_Window    :: struct { display: rawptr, window: uint }
-Win32_Window   :: struct { instance, window: rawptr }
-
 Swapchain_Desc :: struct {
-	window: Native_Window,
+	window: platform.Native_Window,
 	size:   [2]int, // pixels
 	// Wait for the screen to refresh before showing a frame: no tearing, and no wasted work.
 	vsync:  bool,

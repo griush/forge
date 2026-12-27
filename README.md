@@ -5,14 +5,12 @@ A lean game engine, written in Odin. It only has what almost every game needs. F
 - `platform`: windows, keyboard, mouse and joysticks, with GLFW
 - `gpu`: a thin layer over Vulkan 1.3
 - `input`: turns keys and joysticks into actions of the game, with a profile for each type of device
-- `debug_ui`: panels to look at things and change them, with microui
-- `debug_draw`: lines, arrows and shapes in the world
-
-`platform` and `gpu` don't know about each other: the game passes the window from one to the other.
+- `debug_ui`: microui UI backned for creating debug menus and editors
+- `debug_draw`: draw simple colored shapes to visualize information visually
 
 ## Use
 
-Add it to your game, for example as a git submodule, and compile its shaders. Do that again after every update.
+Add it to your game, for example as a git submodule, and compile its shaders.
 
 ```sh
 git submodule add git@github.com:griush/forge.git

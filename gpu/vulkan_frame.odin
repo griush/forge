@@ -21,6 +21,8 @@ import hm "core:container/handle_map"
 import "core:log"
 import vk "vendor:vulkan"
 
+import "forge:platform"
+
 when FORGE_GPU == "vulkan" {
 
 // If no image is available after this long, skip the frame. Compositors may stop handing out images
@@ -135,23 +137,23 @@ _swapchain_invalidate :: proc(swapchain: ^Swapchain) {
 
 // A surface is Vulkan's view of an OS window.
 @(private="file")
-_create_surface :: proc(d: ^_Device, s: ^_Swapchain, window: Native_Window) -> Error {
+_create_surface :: proc(d: ^_Device, s: ^_Swapchain, window: platform.Native_Window) -> Error {
 	switch w in window {
-	case Wayland_Window:
+	case platform.Wayland_Window:
 		if .Wayland not_in d.surface_exts { return .Unsupported_Window }
 		return _check(vk.CreateWaylandSurfaceKHR(d.instance, &vk.WaylandSurfaceCreateInfoKHR{
 			sType   = .WAYLAND_SURFACE_CREATE_INFO_KHR,
 			display = (^vk.wl_display)(w.display),
 			surface = (^vk.wl_surface)(w.surface),
 		}, nil, &s.surface))
-	case Xlib_Window:
+	case platform.Xlib_Window:
 		if .Xlib not_in d.surface_exts { return .Unsupported_Window }
 		return _check(vk.CreateXlibSurfaceKHR(d.instance, &vk.XlibSurfaceCreateInfoKHR{
 			sType  = .XLIB_SURFACE_CREATE_INFO_KHR,
 			dpy    = (^vk.XlibDisplay)(w.display),
 			window = vk.XlibWindow(w.window),
 		}, nil, &s.surface))
-	case Win32_Window:
+	case platform.Win32_Window:
 		if .Win32 not_in d.surface_exts { return .Unsupported_Window }
 		return _check(vk.CreateWin32SurfaceKHR(d.instance, &vk.Win32SurfaceCreateInfoKHR{
 			sType     = .WIN32_SURFACE_CREATE_INFO_KHR,
