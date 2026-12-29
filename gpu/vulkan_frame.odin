@@ -653,6 +653,24 @@ _cmd_dispatch :: proc(cmd: ^Command_Buffer, groups: [3]int) {
 }
 
 @(private)
+_cmd_dispatch_indirect :: proc(cmd: ^Command_Buffer, commands: Buffer, offset: int) {
+	from := _get_buffer(&cmd.device.backend, commands)
+	assert(offset >= 0 && offset + size_of(vk.DispatchIndirectCommand) <= from.size, "commands outside of the buffer")
+	// Whoever still reads the buffers, also in the previous frame, has to finish before we overwrite them.
+	_memory_barrier(cmd.backend.buffer, {
+		srcStageMask = _SHADERS + {.INDEX_INPUT, .DRAW_INDIRECT},
+		dstStageMask = {.COMPUTE_SHADER},
+	})
+	vk.CmdDispatchIndirect(cmd.backend.buffer, from.buffer, vk.DeviceSize(offset))
+	_memory_barrier(cmd.backend.buffer, {
+		srcStageMask  = {.COMPUTE_SHADER},
+		srcAccessMask = {.SHADER_WRITE},
+		dstStageMask  = _SHADERS + {.INDEX_INPUT, .DRAW_INDIRECT, .COPY},
+		dstAccessMask = {.SHADER_READ, .SHADER_WRITE, .INDEX_READ, .INDIRECT_COMMAND_READ, .TRANSFER_READ},
+	})
+}
+
+@(private)
 _cmd_set_scissor :: proc(cmd: ^Command_Buffer, position, size: [2]int) {
 	vk.CmdSetScissor(cmd.backend.buffer, 0, 1, &vk.Rect2D{
 		offset = {i32(position.x), i32(position.y)},

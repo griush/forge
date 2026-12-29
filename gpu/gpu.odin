@@ -541,6 +541,14 @@ cmd_dispatch :: proc(cmd: ^Command_Buffer, groups: [3]int) {
 	_cmd_dispatch(cmd, groups)
 }
 
+// The same, but the number of groups comes from a buffer: 3 u32 at `offset` bytes. So a compute shader can decide how much work the next one has.
+cmd_dispatch_indirect :: proc(cmd: ^Command_Buffer, commands: Buffer, offset: int) {
+	assert(!cmd.is_rendering, "cannot compute between cmd_begin_rendering and cmd_end_rendering")
+	assert(cmd.has_pipeline && cmd.is_compute, "dispatch without a compute pipeline")
+	assert(offset % 4 == 0, "commands must start at a multiple of 4 bytes")
+	_cmd_dispatch_indirect(cmd, commands, offset)
+}
+
 cmd_draw :: proc(cmd: ^Command_Buffer, vertex_count: int, instance_count := 1) {
 	_assert_can_draw(cmd)
 	_cmd_draw(cmd, vertex_count, instance_count)
