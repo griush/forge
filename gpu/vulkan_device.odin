@@ -462,6 +462,7 @@ _FORMATS := [Format]vk.Format{
 	.RGBA8_Srgb   = .R8G8B8A8_SRGB,
 	.R8_Unorm     = .R8_UNORM,
 	.BC1_Srgb     = .BC1_RGB_SRGB_BLOCK,
+	.BC1_Unorm    = .BC1_RGB_UNORM_BLOCK,
 	.BC3_Srgb     = .BC3_SRGB_BLOCK,
 	.BC5_Unorm    = .BC5_UNORM_BLOCK,
 	.RGBA16_Float = .R16G16B16A16_SFLOAT,

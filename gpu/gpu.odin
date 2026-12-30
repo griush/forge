@@ -150,6 +150,7 @@ Format :: enum {
 	RGBA8_Srgb,
 	R8_Unorm,     // one channel, such as the shapes of letters
 	BC1_Srgb,     // compressed, 8 bytes for each block of 4 x 4 pixels. Shaders read it like any other.
+	BC1_Unorm,    // the same for three plain numbers instead of a color, such as roughness
 	BC3_Srgb,     // 16 bytes for each block: the same, and a fourth channel that is not a color
 	BC5_Unorm,    // 16 bytes for each block: two channels, more exact than those of colors. For normal maps.
 	RGBA16_Float, // light, which can be brighter than white
@@ -397,7 +398,7 @@ image_bytes :: proc(format: Format, size: [2]int) -> int {
 	case .R32_Float, .D32_Float:                               return size.x * size.y * 4
 	case .RGBA16_Float, .RG32_Float:                           return size.x * size.y * 8
 	case .RGBA32_Float:                                        return size.x * size.y * 16
-	case .BC1_Srgb:                                            return (size.x + 3) / 4 * ((size.y + 3) / 4) * 8
+	case .BC1_Srgb, .BC1_Unorm:                                return (size.x + 3) / 4 * ((size.y + 3) / 4) * 8
 	case .BC3_Srgb, .BC5_Unorm:                                return (size.x + 3) / 4 * ((size.y + 3) / 4) * 16
 	}
 	return 0
@@ -407,7 +408,7 @@ image_bytes :: proc(format: Format, size: [2]int) -> int {
 @(require_results)
 is_compressed :: proc(format: Format) -> bool {
 	#partial switch format {
-	case .BC1_Srgb, .BC3_Srgb, .BC5_Unorm: return true
+	case .BC1_Srgb, .BC1_Unorm, .BC3_Srgb, .BC5_Unorm: return true
 	}
 	return false
 }
