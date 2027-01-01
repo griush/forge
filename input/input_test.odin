@@ -242,3 +242,37 @@ parts_of_this_system :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(input.profiles[0].parts), 1)
 	testing.expect_value(t, input.profiles[0].parts[0].part.index, 2 when ODIN_OS == .Windows else 1)
 }
+
+@(test)
+actions_can_be_added_while_running :: proc(t: ^testing.T) {
+	test: Test
+	start(t, &test)
+	defer destroy(test.input)
+	tick(&test)
+	before := profile_text(test.input, test.input.profiles[1], context.temp_allocator)
+	set_extra(test.input, {{"door", .Button}, {"heat", .Lever}})
+	testing.expect_value(t, bind_text(test.input, {}, "door", "K"), "")
+	testing.expect_value(t, bind_text(test.input, {}, "heat", "P - O rate 1"), "")
+	testing.expect(t, bind_text(test.input, {}, "window", "L") != "")
+	testing.expect(t, bind_text(test.input, {}, "door", "Nothing") != "")
+	set_extra_lever(test.input, 1, 0.5)
+	near(t, extra_value(test.input, 1), 0.5)
+
+	test.window.keys.down = {.K, .P}
+	tick(&test)
+	testing.expect(t, extra_pressed(test.input, 0) && extra_down(test.input, 0))
+	near(t, extra_value(test.input, 1), 0.6)
+	update(test.input, &test.window, test.devices[:], 0.1, bit_set[Test_Action]{}, no_extra_keys = true)
+	testing.expect(t, !extra_down(test.input, 0))
+	test.window.keys.down = {}
+
+	// The general file doesn't have them, and the full one can be read after they are gone.
+	full := profile_text(test.input, test.input.profiles[1], context.temp_allocator)
+	testing.expect_value(t, profile_text(test.input, test.input.profiles[1], context.temp_allocator, extra = false), before)
+	set_extra(test.input, {})
+	testing.expect_value(t, profile_text(test.input, test.input.profiles[1], context.temp_allocator), before)
+	testing.expect(t, profile_add(test.input, full) != "")
+	testing.expect_value(t, profile_add(test.input, full, skip_unknown = true), "")
+	testing.expect_value(t, profile_text(test.input, test.input.profiles[1], context.temp_allocator), before)
+	tick(&test)
+}

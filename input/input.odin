@@ -34,7 +34,8 @@ Kind :: enum {
 }
 
 State :: struct {
-	actions:   []Action,
+	actions:   []Action, // those of the enum, and then the extra ones
+	fixed:     int,      // how many are of the enum
 	profiles:  [dynamic]Profile,
 	slots:     [1 + platform.MAX_DEVICES]Slot, // the first is the keyboard and mouse
 	window:    ^platform.Window,               // only during `update`
@@ -73,6 +74,7 @@ create :: proc(kinds: [$A]Kind, allocator := context.allocator) -> ^State where 
 	input := new(State, allocator)
 	input.allocator = allocator
 	input.actions   = make([]Action, len(A), allocator)
+	input.fixed     = len(A)
 	input.profiles  = make([dynamic]Profile, allocator)
 	for kind, action in kinds {
 		name, _ := reflect.enum_name_from_value(action)
@@ -89,6 +91,7 @@ destroy :: proc(input: ^State) {
 	for &profile in input.profiles { _profile_destroy(&profile) }
 	delete(input.profiles)
 	for slot in input.slots { delete(slot.references) }
+	for action in input.actions[input.fixed:] { delete(action.name, input.allocator) }
 	delete(input.actions, input.allocator)
 	free(input, input.allocator)
 }
@@ -115,14 +118,48 @@ set_lever :: proc(input: ^State, action: $A, value: f64) where intrinsics.type_i
 	input.actions[int(action)].value = clamp(value, 0, 1)
 }
 
+// An action that is only known while the game runs, like those of a mod.
+Extra :: struct {
+	name: string, // in profiles: one word, and not one of the enum
+	kind: Kind,
+}
+
+// Replaces all extra actions, and removes what was bound to the old ones. Their number is that in `extra`. The names are copied.
+set_extra :: proc(input: ^State, extra: []Extra) {
+	listen_cancel(input)
+	for &profile, p in input.profiles {
+		#reverse for binding, b in profile.bindings {
+			if binding.action >= input.fixed { ordered_remove(&profile.bindings, b) }
+		}
+		profile_changed(input, p)
+	}
+	actions := make([]Action, input.fixed + len(extra), input.allocator)
+	copy(actions, input.actions[:input.fixed])
+	for e, i in extra { actions[input.fixed + i] = {name = strings.clone(e.name, input.allocator), kind = e.kind} }
+	for action in input.actions[input.fixed:] { delete(action.name, input.allocator) }
+	delete(input.actions, input.allocator)
+	input.actions = actions
+}
+
+@(require_results)
+extra_value :: proc(input: ^State, number: int) -> f64 { return input.actions[input.fixed + number].value }
+
+@(require_results)
+extra_down :: proc(input: ^State, number: int) -> bool { return input.actions[input.fixed + number].down }
+
+@(require_results)
+extra_pressed :: proc(input: ^State, number: int) -> bool { return input.actions[input.fixed + number].pressed }
+
+set_extra_lever :: proc(input: ^State, number: int, value: f64) { input.actions[input.fixed + number].value = clamp(value, 0, 1) }
+
 /*
 Call once per frame. For the actions in `no_keys`, it's as if nobody touches the keyboard and mouse. Use it when those
-are for something else, like typing text: `~bit_set[Action]{}` is all of them.
+are for something else, like typing text: `~bit_set[Action]{}` is all of them. `no_extra_keys` is the same for the extra ones.
 */
 update :: proc(
-	input: ^State, window: ^platform.Window, devices: []platform.Device, dt: f64, no_keys: bit_set[$A],
+	input: ^State, window: ^platform.Window, devices: []platform.Device, dt: f64, no_keys: bit_set[$A], no_extra_keys := false,
 ) where intrinsics.type_is_enum(A) {
-	for &action, i in input.actions { action.no_keys = A(i) in no_keys }
+	for &action, i in input.actions { action.no_keys = A(i) in no_keys if i < input.fixed else no_extra_keys }
 	_update(input, window, devices, dt)
 }
 

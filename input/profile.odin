@@ -85,9 +85,10 @@ _profile_destroy :: proc(profile: ^Profile) {
 }
 
 // Reads a profile. If we already have one for any of its devices, it replaces that one, also if it's plugged in. `error` says
-// what is wrong, for whoever wrote the file, and is in the temporary allocator. "" is fine.
+// what is wrong, for whoever wrote the file, and is in the temporary allocator. "" is fine. With `skip_unknown`, actions that
+// don't exist are no mistake, as extra ones come and go.
 @(require_results)
-profile_add :: proc(input: ^State, text: string) -> (error: string) {
+profile_add :: proc(input: ^State, text: string, skip_unknown := false) -> (error: string) {
 	profile := _profile_make(input.allocator)
 	defer if error != "" { _profile_destroy(&profile) }
 
@@ -115,7 +116,9 @@ profile_add :: proc(input: ^State, text: string) -> (error: string) {
 		case "[parts]":    problem = _parse_part(&profile, name, rest)
 		case "[parts windows]": when ODIN_OS == .Windows { problem = _parse_part(&profile, name, rest) }
 		case "[parts linux]":   when ODIN_OS == .Linux   { problem = _parse_part(&profile, name, rest) }
-		case "[bindings]": problem = _parse_binding(input, &profile, name, rest)
+		case "[bindings]":
+			if skip_unknown && _action_for(input, name) < 0 { continue }
+			problem = _parse_binding(input, &profile, name, rest)
 		case:              problem = "expected [device], [parts], [parts windows], [parts linux] or [bindings] before this"
 		}
 		if problem != "" { return fmt.tprintf("line %d: %s", number, problem) }
@@ -150,6 +153,16 @@ profile_id :: proc(text: string) -> Device_Id {
 	return profile.ids[0]
 }
 
+// Adds a binding, written as in a profile, such as "Page_Up - Page_Down rate 0.5". {} is the keyboard and mouse. `problem` is like `error`
+// in `profile_add`.
+@(require_results)
+bind_text :: proc(input: ^State, id: Device_Id, action, text: string) -> (problem: string) {
+	index := _profile_for(input, id.maker, id.product, "keyboard" if id == {} else "")
+	problem = _parse_binding(input, &input.profiles[index], action, text)
+	profile_changed(input, index)
+	return
+}
+
 // Call after changing the bindings of a profile.
 profile_changed :: proc(input: ^State, profile: int) {
 	for &slot, s in input.slots {
@@ -159,9 +172,9 @@ profile_changed :: proc(input: ^State, profile: int) {
 	}
 }
 
-// The opposite of `profile_add`.
+// The opposite of `profile_add`. Without `extra`, bindings of the extra actions are left out.
 @(require_results)
-profile_text :: proc(input: ^State, profile: Profile, allocator := context.allocator) -> string {
+profile_text :: proc(input: ^State, profile: Profile, allocator := context.allocator, extra := true) -> string {
 	b := strings.builder_make(allocator)
 	fmt.sbprintf(&b, "[device]\nname = %s\nid = ", profile.name)
 	for id, i in profile.ids {
@@ -176,6 +189,7 @@ profile_text :: proc(input: ^State, profile: Profile, allocator := context.alloc
 	}
 	strings.write_string(&b, "\n[bindings]\n")
 	for binding in profile.bindings {
+		if binding.action >= input.fixed && !extra { continue }
 		fmt.sbprintf(&b, "%s = %s", input.actions[binding.action].name, binding_sources(profile, binding))
 		if binding.deadzone != 0 { fmt.sbprintf(&b, " deadzone %.3f", binding.deadzone) }
 		if binding.curve != 1    { fmt.sbprintf(&b, " curve %.3f", binding.curve) }
@@ -305,11 +319,14 @@ _parse_source :: proc(profile: Profile, name: string) -> (source: Source, ok: bo
 }
 
 @(private="file")
+_action_for :: proc(input: ^State, name: string) -> int {
+	for action, i in input.actions { if action.name == name { return i } }
+	return -1
+}
+
+@(private="file")
 _parse_binding :: proc(input: ^State, profile: ^Profile, name, rest: string) -> (problem: string) {
-	binding := Binding{action = -1, curve = 1}
-	for action, i in input.actions {
-		if action.name == name { binding.action = i }
-	}
+	binding := Binding{action = _action_for(input, name), curve = 1}
 	if binding.action < 0 { return fmt.tprintf("there is no action `%s`", name) }
 
 	words := strings.fields(rest, context.temp_allocator)
