@@ -4,6 +4,7 @@ package platform
 import "base:runtime"
 import "core:c"
 import "core:log"
+import "core:math/linalg"
 import "core:strconv"
 import "core:strings"
 import "vendor:glfw"
@@ -151,8 +152,42 @@ _cursor_set :: proc(window: ^Window, cursor: Cursor) {
 	switch cursor {
 	case .Arrow: // nil, the default
 	case .Hand: if handle^ == nil { handle^ = glfw.CreateStandardCursor(glfw.POINTING_HAND_CURSOR) }
+	case .Up, .Down, .Left, .Right: if handle^ == nil { handle^ = _arrow_cursor(cursor) } // GLFW has none for a single direction
 	}
 	glfw.SetCursor(window.backend.handle, handle^) // also the default if the desktop lacks this one
+}
+
+// Black with a white border, like most hands.
+@(private="file")
+_arrow_cursor :: proc(direction: Cursor) -> glfw.CursorHandle {
+	SIZE   :: 32
+	BORDER :: 2.0
+	corners := [?][2]f64{{0, 11}, {9, 1}, {3.5, 1}, {3.5, -10}, {-3.5, -10}, {-3.5, 1}, {-9, 1}} // upwards, from the center
+	pixels: [SIZE * SIZE][4]u8
+	for &pixel, i in pixels {
+		x, y := f64(i % SIZE) + 0.5 - SIZE / 2, SIZE / 2 - f64(i / SIZE) - 0.5
+		at: [2]f64
+		#partial switch direction {
+		case .Up:    at = {x, y}
+		case .Down:  at = {x, -y}
+		case .Left:  at = {y, -x}
+		case .Right: at = {y, x}
+		}
+		// Distance to the outline, negative inside.
+		distance := max(f64)
+		inside   := false
+		for a, n in corners {
+			b     := corners[(n + 1) % len(corners)]
+			along := clamp(linalg.dot(at - a, b - a) / linalg.dot(b - a, b - a), 0, 1)
+			distance = min(distance, linalg.length(at - a - (b - a) * along))
+			if (a.y > at.y) != (b.y > at.y) && at.x < a.x + (b.x - a.x) * (at.y - a.y) / (b.y - a.y) { inside = !inside }
+		}
+		if inside { distance = -distance }
+		white  := u8(255 * clamp(distance + 0.5, 0, 1))
+		pixel   = {white, white, white, u8(255 * clamp(BORDER + 0.5 - distance, 0, 1))}
+	}
+	image := glfw.Image{SIZE, SIZE, &pixels[0][0]}
+	return glfw.CreateCursor(&image, SIZE / 2, SIZE / 2)
 }
 
 @(private)

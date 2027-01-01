@@ -97,6 +97,10 @@ Mouse_Button :: enum { Left, Right, Middle, Extra_1, Extra_2, Extra_3, Extra_4, 
 Cursor :: enum {
 	Arrow,
 	Hand, // over things that can be clicked
+	Up, // arrows, over things that a click moves in this direction
+	Down,
+	Left,
+	Right,
 }
 
 // Physical keys, named after the US layout. `.Q` is the key right of Tab, whatever is printed on it.
