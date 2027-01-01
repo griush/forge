@@ -9,7 +9,7 @@ A backend is one or more files implementing these private procs and types:
 	_window_create, _window_destroy, _window_set_title
 	_poll_events                                 calls _push_event for everything that happened
 	_poll_devices                                calls _device_connect, and fills in the state
-	_mouse_set_captured
+	_mouse_set_captured, _cursor_set
 	_window_keep_screen_on
 	_clipboard, _clipboard_set
 	_native_window                               raw OS handles, for whoever draws in the window
@@ -45,6 +45,7 @@ Window :: struct {
 	mouse_position:   [2]f64, // logical units (not pixels) from the top left corner
 	mouse_delta:      [2]f64, // movement during the last poll, x goes right and y goes *down*
 	mouse_captured:   bool,
+	cursor:           Cursor,
 	screen_kept_on:   bool,
 	scroll_delta:     [2]f64, // scrolling during the last poll
 
@@ -91,6 +92,12 @@ Action :: enum {
 }
 
 Mouse_Button :: enum { Left, Right, Middle, Extra_1, Extra_2, Extra_3, Extra_4, Extra_5 }
+
+// Shapes that every OS has, in the style of its desktop.
+Cursor :: enum {
+	Arrow,
+	Hand, // over things that can be clicked
+}
 
 // Physical keys, named after the US layout. `.Q` is the key right of Tab, whatever is printed on it.
 Key :: enum {
@@ -267,6 +274,13 @@ mouse_set_captured :: proc(window: ^Window, captured: bool) {
 	_mouse_set_captured(window, captured)
 	window.mouse_captured  = captured
 	window.has_mouse_moved = false // the position may jump, which is not a movement
+}
+
+// The cursor of this window. You can call it in every frame. While the mouse is captured there is none, and this is for when it reappears.
+cursor_set :: proc(window: ^Window, cursor: Cursor) {
+	if window.cursor == cursor { return }
+	_cursor_set(window, cursor)
+	window.cursor = cursor
 }
 
 /*

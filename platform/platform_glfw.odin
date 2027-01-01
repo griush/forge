@@ -14,6 +14,7 @@ when FORGE_PLATFORM == "glfw" {
 _Window :: struct {
 	handle:        glfw.WindowHandle,
 	screen_keeper: rawptr, // only for Wayland
+	cursors:       [Cursor]glfw.CursorHandle, // created when they are needed. GLFW destroys them at the end.
 }
 
 @(private)
@@ -142,6 +143,16 @@ _mouse_set_captured :: proc(window: ^Window, captured: bool) {
 	if glfw.RawMouseMotionSupported() {
 		glfw.SetInputMode(handle, glfw.RAW_MOUSE_MOTION, i32(captured))
 	}
+}
+
+@(private)
+_cursor_set :: proc(window: ^Window, cursor: Cursor) {
+	handle := &window.backend.cursors[cursor]
+	switch cursor {
+	case .Arrow: // nil, the default
+	case .Hand: if handle^ == nil { handle^ = glfw.CreateStandardCursor(glfw.POINTING_HAND_CURSOR) }
+	}
+	glfw.SetCursor(window.backend.handle, handle^) // also the default if the desktop lacks this one
 }
 
 @(private)
